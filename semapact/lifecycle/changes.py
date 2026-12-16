@@ -1139,4 +1139,10 @@ def _enum_values(prop: SchemaProperty) -> set[str]:
         values = getattr(prop, key, None)
         if isinstance(values, list):
             return {str(item) for item in values}
+    opts = getattr(prop, "logicalTypeOptions", None)
+    if isinstance(opts, dict):
+        for key in ("enum", "enumValues"):
+            values = opts.get(key)
+            if isinstance(values, list):
+                return {str(item) for item in values}
     return set()

@@ -510,9 +510,18 @@ def test_all_producible_p0_reason_codes_covered() -> None:
     # Registered reason codes in semapact
     all_codes = set(GovernanceReasonCode)
 
-    # ENUM_VALUES_REMOVED cannot be produced from ODCS YAML because upstream
-    # open_data_contract_standard Pydantic model drops 'enum' on SchemaProperty.
-    deferred_codes = {GovernanceReasonCode.ENUM_VALUES_REMOVED}
+    # ENUM_VALUES_REMOVED cannot be produced from legacy top-level 'enum' YAML;
+    # non-weakening opt-in codes are regression-tested in tests/test_non_weakening_policy.py.
+    deferred_codes = {
+        GovernanceReasonCode.ENUM_VALUES_REMOVED,
+        GovernanceReasonCode.REQUIRED_RELAXED,
+        GovernanceReasonCode.PRIMARY_KEY_MUTATED,
+        GovernanceReasonCode.ENUM_CONSTRAINT_DROPPED,
+        GovernanceReasonCode.ENUM_VALUES_ADDED,
+        GovernanceReasonCode.UNSUBSTANTIATED_ENUM_EXPANSION,
+        GovernanceReasonCode.QUALITY_RULE_REMOVED,
+        GovernanceReasonCode.QUALITY_RULE_WEAKENED,
+    }
 
     producible_codes = all_codes - deferred_codes
     missing_codes = producible_codes - covered_codes

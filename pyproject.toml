@@ -56,6 +56,9 @@ sql = [
   "sqlglot>=26.0.0",
   "pandas>=2.0.0",
 ]
+duckdb = [
+  "duckdb>=1.2.0",
+]
 delta = [
   "deltalake>=0.18.0",
   "pyarrow>=14.0.0",

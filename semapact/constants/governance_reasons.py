@@ -34,7 +34,14 @@ class GovernanceReasonCode(str, Enum):
     DECIMAL_PRECISION_REDUCED = "DECIMAL_PRECISION_REDUCED"
     DECIMAL_SCALE_REDUCED = "DECIMAL_SCALE_REDUCED"
     REQUIRED_TIGHTENED = "REQUIRED_TIGHTENED"
+    REQUIRED_RELAXED = "REQUIRED_RELAXED"
+    PRIMARY_KEY_MUTATED = "PRIMARY_KEY_MUTATED"
     ENUM_VALUES_REMOVED = "ENUM_VALUES_REMOVED"
+    ENUM_CONSTRAINT_DROPPED = "ENUM_CONSTRAINT_DROPPED"
+    ENUM_VALUES_ADDED = "ENUM_VALUES_ADDED"
+    UNSUBSTANTIATED_ENUM_EXPANSION = "UNSUBSTANTIATED_ENUM_EXPANSION"
+    QUALITY_RULE_REMOVED = "QUALITY_RULE_REMOVED"
+    QUALITY_RULE_WEAKENED = "QUALITY_RULE_WEAKENED"
     RETIRED_CONTRACT_MODIFIED = "RETIRED_CONTRACT_MODIFIED"
     CONTRACT_RETIRED_TRANSITION = "CONTRACT_RETIRED_TRANSITION"
     VALIDATION_FAILED = "VALIDATION_FAILED"
@@ -91,9 +98,37 @@ _GOVERNANCE_REASON_REGISTRY = {
         GovernanceSeverity.WARNING,
         "A governed property changed from optional to required.",
     ),
+    GovernanceReasonCode.REQUIRED_RELAXED: GovernanceReasonDefinition(
+        GovernanceSeverity.WARNING,
+        "A governed property was relaxed from required to optional (weakening consumer guarantee).",
+    ),
+    GovernanceReasonCode.PRIMARY_KEY_MUTATED: GovernanceReasonDefinition(
+        GovernanceSeverity.WARNING,
+        "A governed property's primary key membership or position was mutated.",
+    ),
     GovernanceReasonCode.ENUM_VALUES_REMOVED: GovernanceReasonDefinition(
         GovernanceSeverity.WARNING,
         "Allowed enum values were removed from a governed property.",
+    ),
+    GovernanceReasonCode.ENUM_CONSTRAINT_DROPPED: GovernanceReasonDefinition(
+        GovernanceSeverity.WARNING,
+        "An allowed enum constraint was dropped from a governed property.",
+    ),
+    GovernanceReasonCode.ENUM_VALUES_ADDED: GovernanceReasonDefinition(
+        GovernanceSeverity.WARNING,
+        "New allowed enum values were added to a governed property and require review.",
+    ),
+    GovernanceReasonCode.UNSUBSTANTIATED_ENUM_EXPANSION: GovernanceReasonDefinition(
+        GovernanceSeverity.ERROR,
+        "Added enum values were not observed in read-only upstream evidence.",
+    ),
+    GovernanceReasonCode.QUALITY_RULE_REMOVED: GovernanceReasonDefinition(
+        GovernanceSeverity.WARNING,
+        "A governed quality or invariant rule was removed from an active contract.",
+    ),
+    GovernanceReasonCode.QUALITY_RULE_WEAKENED: GovernanceReasonDefinition(
+        GovernanceSeverity.WARNING,
+        "A governed quality or invariant rule was weakened (e.g., tolerance widened).",
     ),
     GovernanceReasonCode.RETIRED_CONTRACT_MODIFIED: GovernanceReasonDefinition(
         GovernanceSeverity.ERROR,
