@@ -231,7 +231,17 @@ def evaluate_merge_policy(
                                             )
                                             change_breaks.append(brk)
                                             change_reasons.append(brk.code)
-                                    elif change.field in ("primaryKey", "primaryKeyPosition"):
+                                    elif change.field == "primaryKey":
+                                        if bool(change.before) != bool(change.after):
+                                            non_weakening_violation = True
+                                            brk = BreakingChange(
+                                                code=GovernanceReasonCode.PRIMARY_KEY_MUTATED,
+                                                path=change.path,
+                                                message=f"Primary key attribute '{change.field}' mutated from {change.before!r} to {change.after!r}",
+                                            )
+                                            change_breaks.append(brk)
+                                            change_reasons.append(brk.code)
+                                    elif change.field == "primaryKeyPosition":
                                         non_weakening_violation = True
                                         brk = BreakingChange(
                                             code=GovernanceReasonCode.PRIMARY_KEY_MUTATED,

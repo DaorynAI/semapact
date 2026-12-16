@@ -554,14 +554,25 @@ def test_pipeline_run_executes_real_delta_workflow(
     tmp_path,
 ):
     table_path = tmp_path / "orders"
-    data = pd.DataFrame(
+    import pyarrow as pa
+
+    data = pa.table(
         {
-            "id": pd.Series([1, 2], dtype="int64"),
-            "amount": pd.Series([10.5, 22.75], dtype="float64"),
-            "processed_at": pd.to_datetime(
-                ["2026-04-03T10:00:00Z", "2026-04-03T10:01:00Z"], utc=True
+            "id": pa.array([1, 2], type=pa.int64()),
+            "amount": pa.array([10.5, 22.75], type=pa.float64()),
+            "processed_at": pa.array(
+                pd.to_datetime(
+                    ["2026-04-03T10:00:00Z", "2026-04-03T10:01:00Z"], utc=True
+                )
             ),
-        }
+        },
+        schema=pa.schema(
+            [
+                pa.field("id", pa.int64(), nullable=False),
+                pa.field("amount", pa.float64(), nullable=True),
+                pa.field("processed_at", pa.timestamp("ns", tz="UTC"), nullable=True),
+            ]
+        ),
     )
     write_deltalake(str(table_path), data, mode="overwrite")
 

@@ -185,14 +185,17 @@ SCENARIO_MATRIX: tuple[GovernanceGoldenScenario, ...] = (
         expected_policy_valid=False,
         expected_validation_valid=True,
     ),
-    # 13. Enum reduction (authoritative ODCS model ignores extra enum in YAML)
+    # 13. Enum reduction (ODCS 3.2.0 natively exposes SchemaProperty.enum)
     GovernanceGoldenScenario(
         name="enum_reduction",
-        expected_decision=DecisionResult.ALLOW,
-        expected_bump="none",
-        expected_breaking=False,
-        expected_reason_codes=frozenset({GovernanceReasonCode.CHANGE_ASSESSMENT}),
-        expected_policy_valid=True,
+        expected_decision=DecisionResult.REVIEW,
+        expected_bump="major",
+        expected_breaking=True,
+        expected_reason_codes=frozenset({
+            GovernanceReasonCode.CHANGE_ASSESSMENT,
+            GovernanceReasonCode.ENUM_VALUES_REMOVED,
+        }),
+        expected_policy_valid=False,
         expected_validation_valid=True,
     ),
     # 14. Relationship removal
