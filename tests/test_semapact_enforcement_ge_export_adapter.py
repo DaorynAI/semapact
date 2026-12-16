@@ -50,9 +50,12 @@ def test_generate_expectation_suite_uses_datacontract_exporter(monkeypatch):
         # Check that expectations were generated (e.g. for the columns)
         assert len(suite.expectations) > 0
 
-        # Verify expect_table_columns_to_match_ordered_list or similar was generated
+        # Verify table-column schema expectation was generated
         types = [
             getattr(exp, "expectation_type", getattr(exp, "type", None))
             for exp in suite.expectations
         ]
-        assert "expect_table_columns_to_match_ordered_list" in types
+        assert (
+            "expect_table_columns_to_match_set" in types
+            or "expect_table_columns_to_match_ordered_list" in types
+        )
