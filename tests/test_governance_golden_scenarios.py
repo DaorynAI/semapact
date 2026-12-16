@@ -185,14 +185,17 @@ SCENARIO_MATRIX: tuple[GovernanceGoldenScenario, ...] = (
         expected_policy_valid=False,
         expected_validation_valid=True,
     ),
-    # 13. Enum reduction (authoritative ODCS model ignores extra enum in YAML)
+    # 13. Enum reduction (ODCS 3.2.0 natively exposes SchemaProperty.enum)
     GovernanceGoldenScenario(
         name="enum_reduction",
-        expected_decision=DecisionResult.ALLOW,
-        expected_bump="none",
-        expected_breaking=False,
-        expected_reason_codes=frozenset({GovernanceReasonCode.CHANGE_ASSESSMENT}),
-        expected_policy_valid=True,
+        expected_decision=DecisionResult.REVIEW,
+        expected_bump="major",
+        expected_breaking=True,
+        expected_reason_codes=frozenset({
+            GovernanceReasonCode.CHANGE_ASSESSMENT,
+            GovernanceReasonCode.ENUM_VALUES_REMOVED,
+        }),
+        expected_policy_valid=False,
         expected_validation_valid=True,
     ),
     # 14. Relationship removal
@@ -510,9 +513,18 @@ def test_all_producible_p0_reason_codes_covered() -> None:
     # Registered reason codes in semapact
     all_codes = set(GovernanceReasonCode)
 
-    # ENUM_VALUES_REMOVED cannot be produced from ODCS YAML because upstream
-    # open_data_contract_standard Pydantic model drops 'enum' on SchemaProperty.
-    deferred_codes = {GovernanceReasonCode.ENUM_VALUES_REMOVED}
+    # ENUM_VALUES_REMOVED cannot be produced from legacy top-level 'enum' YAML;
+    # non-weakening opt-in codes are regression-tested in tests/test_non_weakening_policy.py.
+    deferred_codes = {
+        GovernanceReasonCode.ENUM_VALUES_REMOVED,
+        GovernanceReasonCode.REQUIRED_RELAXED,
+        GovernanceReasonCode.PRIMARY_KEY_MUTATED,
+        GovernanceReasonCode.ENUM_CONSTRAINT_DROPPED,
+        GovernanceReasonCode.ENUM_VALUES_ADDED,
+        GovernanceReasonCode.UNSUBSTANTIATED_ENUM_EXPANSION,
+        GovernanceReasonCode.QUALITY_RULE_REMOVED,
+        GovernanceReasonCode.QUALITY_RULE_WEAKENED,
+    }
 
     producible_codes = all_codes - deferred_codes
     missing_codes = producible_codes - covered_codes

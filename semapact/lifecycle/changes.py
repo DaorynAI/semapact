@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, JsonValue
 
 from open_data_contract_standard.model import (
     CustomProperty,
+    EnumValue,
     OpenDataContractStandard,
     SchemaObject,
     SchemaProperty,
@@ -56,6 +57,7 @@ ODCS_ROOT_METADATA_FIELDS: frozenset[str] = frozenset({
     "kind",
     "authoritativeDefinitions",
     "contractCreatedTs",
+    "context",
 })
 
 ODCS_ROOT_STRUCTURAL_FIELDS: frozenset[str] = frozenset({
@@ -83,6 +85,8 @@ ODCS_SCHEMA_METADATA_FIELDS: frozenset[str] = frozenset({
     "description",
     "businessName",
     "authoritativeDefinitions",
+    "context",
+    "synonyms",
 })
 
 ODCS_SCHEMA_STRUCTURAL_FIELDS: frozenset[str] = frozenset({
@@ -91,6 +95,7 @@ ODCS_SCHEMA_STRUCTURAL_FIELDS: frozenset[str] = frozenset({
     "logicalType",
     "physicalType",
     "physicalName",
+    "deprecated",
 })
 
 ODCS_SCHEMA_HANDLED_FIELDS: frozenset[str] = (
@@ -109,6 +114,7 @@ ODCS_PROPERTY_SPECIAL_FIELDS: frozenset[str] = frozenset({
     "quality",
     "tags",
     "customProperties",
+    "enum",
 })
 
 ODCS_PROPERTY_METADATA_FIELDS: frozenset[str] = frozenset({
@@ -118,6 +124,8 @@ ODCS_PROPERTY_METADATA_FIELDS: frozenset[str] = frozenset({
     "examples",
     "transformDescription",
     "authoritativeDefinitions",
+    "semanticType",
+    "synonyms",
 })
 
 ODCS_PROPERTY_STRUCTURAL_FIELDS: frozenset[str] = frozenset({
@@ -136,6 +144,8 @@ ODCS_PROPERTY_STRUCTURAL_FIELDS: frozenset[str] = frozenset({
     "transformSourceObjects",
     "transformLogic",
     "criticalDataElement",
+    "deprecated",
+    "map",
 })
 
 ODCS_PROPERTY_HANDLED_FIELDS: frozenset[str] = (
@@ -1134,9 +1144,35 @@ def _extract_all_quality_rules(
     return result
 
 
+def _extract_enum_value_strings(values: list[Any]) -> set[str]:
+    extracted: set[str] = set()
+    for item in values:
+        if isinstance(item, EnumValue):
+            if item.value is not None:
+                extracted.add(str(item.value))
+            elif item.id is not None:
+                extracted.add(str(item.id))
+        elif isinstance(item, dict):
+            if item.get("value") is not None:
+                extracted.add(str(item["value"]))
+            elif item.get("id") is not None:
+                extracted.add(str(item["id"]))
+            else:
+                extracted.add(str(item))
+        else:
+            extracted.add(str(item))
+    return extracted
+
+
 def _enum_values(prop: SchemaProperty) -> set[str]:
     for key in ("enum", "enumValues"):
         values = getattr(prop, key, None)
         if isinstance(values, list):
-            return {str(item) for item in values}
+            return _extract_enum_value_strings(values)
+    opts = getattr(prop, "logicalTypeOptions", None)
+    if isinstance(opts, dict):
+        for key in ("enum", "enumValues"):
+            values = opts.get(key)
+            if isinstance(values, list):
+                return _extract_enum_value_strings(values)
     return set()

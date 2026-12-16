@@ -25,6 +25,6 @@ schema:
         physicalType: varchar(32)
         required: true
         enum:
-          - PENDING
-          - PROCESSING
-          - COMPLETED
+          - value: PENDING
+          - value: PROCESSING
+          - value: COMPLETED

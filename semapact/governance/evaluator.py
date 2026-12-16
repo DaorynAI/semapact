@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import uuid
+from collections.abc import Mapping, Set as AbstractSet
 from typing import Any, Sequence
 
 from open_data_contract_standard.model import OpenDataContractStandard
@@ -45,6 +46,7 @@ def evaluate_governance_decision(
     candidate_contract: OpenDataContractStandard,
     *,
     merge_conflicts: Sequence[MergeConflict] = (),
+    upstream_enum_evidence: Mapping[str, AbstractSet[str]] | None = None,
 ) -> GovernanceDecision:
     """Evaluate an authoritative, deterministic governance decision for a contract change."""
     if not isinstance(base_contract, OpenDataContractStandard):
@@ -63,7 +65,10 @@ def evaluate_governance_decision(
 
     # 3. Policy outcome and change classification
     policy_outcome, change_assessment, retired_transition, annotated_changes = _build_policy_outcome(
-        base_contract, candidate_contract, raw_changes=raw_changes
+        base_contract,
+        candidate_contract,
+        raw_changes=raw_changes,
+        upstream_enum_evidence=upstream_enum_evidence,
     )
 
     # 4. Attach merge conflict evidence to matching changes
@@ -222,11 +227,15 @@ def _build_policy_outcome(
     candidate_contract: OpenDataContractStandard,
     *,
     raw_changes: tuple[GovernanceChange, ...],
+    upstream_enum_evidence: Mapping[str, AbstractSet[str]] | None = None,
 ) -> tuple[PolicyOutcome, ContractChangeAssessment, bool, tuple[GovernanceChange, ...]]:
     """Evaluate lifecycle policy rules and change classification using canonical changes."""
     try:
         policy_eval: PolicyEvaluation = evaluate_merge_policy(
-            base_contract, candidate_contract, changes=raw_changes
+            base_contract,
+            candidate_contract,
+            changes=raw_changes,
+            upstream_enum_evidence=upstream_enum_evidence,
         )
     except ValidationError:
         policy_eval = PolicyEvaluation(valid=False, annotated_changes=raw_changes)
@@ -291,6 +300,8 @@ def _build_policy_outcome(
         id_violation=policy_eval.id_violation,
         version_violation=policy_eval.version_violation,
         retired_violation=retired_mutation,
+        evidence_violation=policy_eval.evidence_violation,
+        non_weakening_violation=policy_eval.non_weakening_violation,
         violations=tuple(policy_violations),
         breaking_changes=tuple(policy_eval.breaking_changes),
     )
@@ -361,6 +372,7 @@ def _determine_decision(
         or policy_outcome.id_violation
         or policy_outcome.version_violation
         or policy_outcome.retired_violation
+        or policy_outcome.evidence_violation
     )
 
     if is_blocking:

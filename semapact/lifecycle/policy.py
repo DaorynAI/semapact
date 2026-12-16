@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 import logging
+from collections.abc import Mapping, Set as AbstractSet
 from dataclasses import dataclass, field
 from typing import Any, Sequence
 
@@ -49,6 +50,8 @@ class PolicyEvaluation:
     breaking_changes: list[BreakingChange] = field(default_factory=list)
     id_violation: bool = False
     version_violation: bool = False
+    evidence_violation: bool = False
+    non_weakening_violation: bool = False
     annotated_changes: tuple[GovernanceChange, ...] = ()
 
 
@@ -57,8 +60,9 @@ def evaluate_merge_policy(
     merged_contract: OpenDataContractStandard,
     *,
     changes: Sequence[GovernanceChange] | None = None,
+    upstream_enum_evidence: Mapping[str, AbstractSet[str]] | None = None,
 ) -> PolicyEvaluation:
-    """Validate identities for all contracts and evaluate breaking changes for active contracts."""
+    """Validate identities for all contracts and evaluate breaking & non-weakening rules for active contracts."""
     validate_contract_identities(base_contract)
     validate_contract_identities(merged_contract)
 
@@ -71,7 +75,15 @@ def evaluate_merge_policy(
     breaks: list[BreakingChange] = []
     id_violation = False
     version_violation = False
+    evidence_violation = False
+    non_weakening_violation = False
     annotated_changes: list[GovernanceChange] = []
+
+    normalized_evidence: dict[str, set[str]] | None = (
+        {k.strip().lower(): {str(v) for v in vals} for k, vals in upstream_enum_evidence.items()}
+        if upstream_enum_evidence is not None
+        else None
+    )
 
     base_is_active = is_active_contract(base_contract)
     base_schema_index = build_schema_index(base_contract) if base_is_active else {}
@@ -210,10 +222,48 @@ def evaluate_merge_policy(
                                             )
                                             change_breaks.append(brk)
                                             change_reasons.append(brk.code)
+                                        elif change.before is True and change.after is not True:
+                                            non_weakening_violation = True
+                                            brk = BreakingChange(
+                                                code=GovernanceReasonCode.REQUIRED_RELAXED,
+                                                path=change.path,
+                                                message="Required flag relaxed from True to False",
+                                            )
+                                            change_breaks.append(brk)
+                                            change_reasons.append(brk.code)
+                                    elif change.field == "primaryKey":
+                                        if bool(change.before) != bool(change.after):
+                                            non_weakening_violation = True
+                                            brk = BreakingChange(
+                                                code=GovernanceReasonCode.PRIMARY_KEY_MUTATED,
+                                                path=change.path,
+                                                message=f"Primary key attribute '{change.field}' mutated from {change.before!r} to {change.after!r}",
+                                            )
+                                            change_breaks.append(brk)
+                                            change_reasons.append(brk.code)
+                                    elif change.field == "primaryKeyPosition":
+                                        non_weakening_violation = True
+                                        brk = BreakingChange(
+                                            code=GovernanceReasonCode.PRIMARY_KEY_MUTATED,
+                                            path=change.path,
+                                            message=f"Primary key attribute '{change.field}' mutated from {change.before!r} to {change.after!r}",
+                                        )
+                                        change_breaks.append(brk)
+                                        change_reasons.append(brk.code)
                                     elif change.field == "enum":
                                         base_set = set(change.before) if isinstance(change.before, (list, tuple)) else set()
                                         cand_set = set(change.after) if isinstance(change.after, (list, tuple)) else set()
-                                        if base_set and not base_set.issubset(cand_set):
+                                        if base_set and not cand_set:
+                                            non_weakening_violation = True
+                                            brk = BreakingChange(
+                                                code=GovernanceReasonCode.ENUM_CONSTRAINT_DROPPED,
+                                                path=change.path,
+                                                message="Enum constraint dropped from governed property",
+                                            )
+                                            change_breaks.append(brk)
+                                            change_reasons.append(brk.code)
+                                        elif base_set and not base_set.issubset(cand_set):
+                                            non_weakening_violation = True
                                             brk = BreakingChange(
                                                 code=GovernanceReasonCode.ENUM_VALUES_REMOVED,
                                                 path=change.path,
@@ -221,6 +271,87 @@ def evaluate_merge_policy(
                                             )
                                             change_breaks.append(brk)
                                             change_reasons.append(brk.code)
+                                        if base_set:
+                                            added_vals = sorted(str(v) for v in (cand_set - base_set))
+                                            if added_vals:
+                                                col_key = f"{schema_id}.{prop_name}".lower()
+                                                if normalized_evidence is not None:
+                                                    observed = normalized_evidence.get(col_key)
+                                                    unsubstantiated = [
+                                                        v for v in added_vals if observed is None or v not in observed
+                                                    ]
+                                                    verified = [
+                                                        v for v in added_vals if observed is not None and v in observed
+                                                    ]
+                                                    if unsubstantiated:
+                                                        evidence_violation = True
+                                                        non_weakening_violation = True
+                                                        brk = BreakingChange(
+                                                            code=GovernanceReasonCode.UNSUBSTANTIATED_ENUM_EXPANSION,
+                                                            path=change.path,
+                                                            message=(
+                                                                f"Unsubstantiated enum expansion on '{col_key}': "
+                                                                f"{unsubstantiated} not observed in upstream evidence"
+                                                            ),
+                                                        )
+                                                        change_breaks.append(brk)
+                                                        change_reasons.append(brk.code)
+                                                    if verified:
+                                                        brk = BreakingChange(
+                                                            code=GovernanceReasonCode.ENUM_VALUES_ADDED,
+                                                            path=change.path,
+                                                            message=(
+                                                                f"Evidence-backed enum expansion on '{col_key}': "
+                                                                f"{verified} requires governance review"
+                                                            ),
+                                                        )
+                                                        change_breaks.append(brk)
+                                                        change_reasons.append(brk.code)
+                                                else:
+                                                    brk = BreakingChange(
+                                                        code=GovernanceReasonCode.ENUM_VALUES_ADDED,
+                                                        path=change.path,
+                                                        message=f"Enum values added on '{col_key}': {added_vals} requires governance review",
+                                                    )
+                                                    change_breaks.append(brk)
+                                                    change_reasons.append(brk.code)
+
+            elif change.entity_type == GovernanceEntityType.QUALITY:
+                if change.change_type == GovernanceChangeType.REMOVE:
+                    non_weakening_violation = True
+                    brk = BreakingChange(
+                        code=GovernanceReasonCode.QUALITY_RULE_REMOVED,
+                        path=change.path,
+                        message="Governed quality/invariant rule removed from active contract",
+                    )
+                    change_breaks.append(brk)
+                    change_reasons.append(brk.code)
+                elif change.change_type == GovernanceChangeType.MODIFY and _is_quality_rule_weakened(
+                    change.before, change.after
+                ):
+                    non_weakening_violation = True
+                    brk = BreakingChange(
+                        code=GovernanceReasonCode.QUALITY_RULE_WEAKENED,
+                        path=change.path,
+                        message="Governed quality/invariant rule weakened (tolerance widened or bound relaxed)",
+                    )
+                    change_breaks.append(brk)
+                    change_reasons.append(brk.code)
+
+            if any(
+                b.code
+                in (
+                    GovernanceReasonCode.SCHEMA_REMOVED,
+                    GovernanceReasonCode.PROPERTY_REMOVED,
+                    GovernanceReasonCode.RELATIONSHIP_REMOVED,
+                    GovernanceReasonCode.LOGICAL_TYPE_CHANGED,
+                    GovernanceReasonCode.PHYSICAL_TYPE_NARROWED,
+                    GovernanceReasonCode.DECIMAL_PRECISION_REDUCED,
+                    GovernanceReasonCode.DECIMAL_SCALE_REDUCED,
+                )
+                for b in change_breaks
+            ):
+                non_weakening_violation = True
 
         breaks.extend(change_breaks)
         sorted_reasons = tuple(sorted(set(change_reasons), key=lambda r: r.value))
@@ -250,8 +381,35 @@ def evaluate_merge_policy(
         breaking_changes=breaks,
         id_violation=id_violation,
         version_violation=version_violation,
+        evidence_violation=evidence_violation,
+        non_weakening_violation=non_weakening_violation,
         annotated_changes=tuple(annotated_changes),
     )
+
+
+def _is_quality_rule_weakened(before: Any, after: Any) -> bool:
+    """Detect tolerance widening or upper/lower bound relaxation on ODCS quality rules."""
+    if not isinstance(before, dict) or not isinstance(after, dict):
+        return False
+    for upper_key in ("mustBeLessOrEqualTo", "mustBeLessThan", "tolerance"):
+        b_val = before.get(upper_key)
+        a_val = after.get(upper_key)
+        if isinstance(b_val, (int, float)):
+            if a_val is None:
+                return True
+            if isinstance(a_val, (int, float)) and float(a_val) > float(b_val) + 1e-12:
+                return True
+    for lower_key in ("mustBeGreaterOrEqualTo", "mustBeGreaterThan"):
+        b_val = before.get(lower_key)
+        a_val = after.get(lower_key)
+        if isinstance(b_val, (int, float)):
+            if a_val is None:
+                return True
+            if isinstance(a_val, (int, float)) and float(a_val) < float(b_val) - 1e-12:
+                return True
+    if before.get("required") is True and after.get("required") is not True:
+        return True
+    return False
 
 
 def _is_physical_type_narrowing(base_physical: Any, target_physical: Any) -> bool:

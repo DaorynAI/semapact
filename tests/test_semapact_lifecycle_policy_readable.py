@@ -94,6 +94,7 @@ def test_policy_flags_type_narrowing_and_enum_reduction_from_fixture(
     assert evaluation.valid is False
     messages = {item.message for item in evaluation.breaking_changes}
     assert any("Physical type narrowed" in message for message in messages)
+    assert any("Enum values reduced" in message for message in messages)
 
 
 def test_policy_flags_root_version_change_as_release_managed(sample_odcs_model):
@@ -143,7 +144,7 @@ def test_policy_does_not_flag_version_when_unchanged(sample_odcs_model):
     assert evaluation.version_violation is False
 
 
-def test_type_narrowing_fixture_documents_current_odcs_model_enum_gap(
+def test_type_narrowing_fixture_exposes_odcs_3_2_native_enum(
     sample_type_narrowing_base_contract_model,
 ):
     status_prop = next(
@@ -152,10 +153,9 @@ def test_type_narrowing_fixture_documents_current_odcs_model_enum_gap(
         if prop.name == "status_code"
     )  # type: ignore[index]
 
-    # The currently installed ODCS model does not expose enum/enumValues on SchemaProperty,
-    # so lifecycle enum-reduction checks are not reachable through file-backed fixtures yet.
-    assert getattr(status_prop, "enum", None) is None
-    assert getattr(status_prop, "enumValues", None) is None
+    # ODCS 3.2.0 natively exposes enum as list[EnumValue] on SchemaProperty.
+    assert status_prop.enum is not None
+    assert [item.value for item in status_prop.enum] == ["ACTIVE", "INACTIVE", "PENDING"]
 
 
 def test_policy_flags_removed_relationship_in_active_contract(

@@ -38,7 +38,7 @@ dependencies = [
   "pydantic>=2.8.0",
   "PyYAML>=6.0.0",
   "requests>=2.32.0",
-  "datacontract-cli>=0.12.0",
+  "datacontract-cli>=1.2.0",
 ]
 
 [project.urls]
@@ -55,6 +55,9 @@ sql = [
   "SQLAlchemy>=2.0.0",
   "sqlglot>=26.0.0",
   "pandas>=2.0.0",
+]
+duckdb = [
+  "duckdb>=1.2.0",
 ]
 delta = [
   "deltalake>=0.18.0",
@@ -74,7 +77,7 @@ tui = [
 ]
 databricks = [
   "databricks-sdk>=0.109.0",
-  "datacontract-cli[databricks]>=0.12.0",
+  "datacontract-cli[databricks]>=1.2.0",
   "pyspark>=3.3.0",
 ]
 azure = [
@@ -99,7 +102,7 @@ all = [
   "litellm>=1.83.14",
   "textual>=8.2.7",
   "databricks-sdk>=0.109.0",
-  "datacontract-cli[databricks]>=0.12.0",
+  "datacontract-cli[databricks]>=1.2.0",
   "pyspark>=3.3.0",
   "azure-identity>=1.16.0",
   "azure-storage-file-datalake>=12.16.0",

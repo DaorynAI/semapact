@@ -21,7 +21,9 @@ from sqlglot import expressions as exp
 class SQLFolderImporter(Importer):
     """Datacontract-compatible importer for SQL folders (one table per file)."""
 
-    def import_source(self, source: str, import_args: dict) -> OpenDataContractStandard:
+    def import_source(
+        self, source: str, import_args: dict, config: Any = None
+    ) -> OpenDataContractStandard:
         dialect = _resolve_sql_dialect(import_args)
         folder_path = Path(source).expanduser().resolve()
         if not folder_path.is_dir():
@@ -39,9 +41,10 @@ class SQLFolderImporter(Importer):
             logging.getLogger("SQLFolderImporter").info(
                 "Parsing SQL file: %s", sql_file
             )
-            sql_text = upstream_sql_importer.remove_variable_tokens(
+            raw_sql = upstream_sql_importer.remove_variable_tokens(
                 sql_file.read_text(encoding="utf-8")
             )
+            sql_text = raw_sql[0] if isinstance(raw_sql, tuple) else raw_sql
             statements = sqlglot.parse(sql_text, read=dialect)
             for statement in statements:
                 if statement is None:
@@ -637,7 +640,7 @@ def _sql_type_details(sql_type: str) -> Tuple[str, Optional[str]]:
         return "object", None
     if logical_type == "string" and format_hint == "binary":
         return "binary", None
-    if logical_type == "object" and normalized not in {"json"}:
+    if logical_type is None or (logical_type == "object" and normalized not in {"json"}):
         return "string", None
     return logical_type, format_hint
 

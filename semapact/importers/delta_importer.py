@@ -24,7 +24,9 @@ from sqlglot import expressions as exp
 class DeltaTableImporter(Importer):
     """Datacontract-compatible importer for Delta tables (delta-rs)."""
 
-    def import_source(self, source: str, import_args: dict) -> OpenDataContractStandard:
+    def import_source(
+        self, source: str, import_args: dict, config: Any = None
+    ) -> OpenDataContractStandard:
         import_args = import_args or {}
         table_uris = _resolve_table_uris(source, import_args)
         storage_options = import_args.get("storage_options")

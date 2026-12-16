@@ -30,7 +30,14 @@ The authoritative registry is `semapact.governance.GOVERNANCE_REASON_REGISTRY` a
 | `DECIMAL_PRECISION_REDUCED` | WARNING | Decimal precision was reduced. |
 | `DECIMAL_SCALE_REDUCED` | WARNING | Decimal scale was reduced. |
 | `REQUIRED_TIGHTENED` | WARNING | A property changed from optional to required. |
+| `REQUIRED_RELAXED` | WARNING | A property was relaxed from required to optional (consumer guarantee weakened). |
+| `PRIMARY_KEY_MUTATED` | WARNING | A property's primary key membership or position changed. |
 | `ENUM_VALUES_REMOVED` | WARNING | Allowed enum values were removed. |
+| `ENUM_CONSTRAINT_DROPPED` | WARNING | An allowed enum constraint was dropped. |
+| `ENUM_VALUES_ADDED` | WARNING | New allowed enum values were added and require governance review. |
+| `UNSUBSTANTIATED_ENUM_EXPANSION` | ERROR | Added enum values were not observed in read-only upstream evidence. |
+| `QUALITY_RULE_REMOVED` | WARNING | A governed quality or invariant rule was removed from an active contract. |
+| `QUALITY_RULE_WEAKENED` | WARNING | A governed quality or invariant rule was weakened (e.g., tolerance widened). |
 | `RETIRED_CONTRACT_MODIFIED` | ERROR | A retired contract was modified. |
 | `CONTRACT_RETIRED_TRANSITION` | WARNING | A contract transitioned to retired and requires review. |
 | `VALIDATION_FAILED` | ERROR | Contract or identity validation failed. |

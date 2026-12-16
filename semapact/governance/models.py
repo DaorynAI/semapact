@@ -59,6 +59,8 @@ class PolicyOutcome(GovernanceModel):
     id_violation: bool = Field(default=False, strict=True)
     version_violation: bool = Field(default=False, strict=True)
     retired_violation: bool = Field(default=False, strict=True)
+    evidence_violation: bool = Field(default=False, strict=True)
+    non_weakening_violation: bool = Field(default=False, strict=True)
     violations: tuple[GovernanceReason, ...] = ()
     breaking_changes: tuple[BreakingChange, ...] = ()
 
@@ -97,6 +99,10 @@ class GovernanceDecision(GovernanceModel):
                 raise ValueError("ALLOW decision invariant violation: policy.version_violation must be False")
             if self.policy.retired_violation:
                 raise ValueError("ALLOW decision invariant violation: policy.retired_violation must be False")
+            if self.policy.evidence_violation:
+                raise ValueError("ALLOW decision invariant violation: policy.evidence_violation must be False")
+            if self.policy.non_weakening_violation:
+                raise ValueError("ALLOW decision invariant violation: policy.non_weakening_violation must be False")
             if self.breaking:
                 raise ValueError("ALLOW decision invariant violation: breaking must be False")
             if self.required_version_bump != "none":

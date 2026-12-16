@@ -48,6 +48,6 @@ schema:
           - property: lifecycleStatus
             value: active
         enum:
-          - ACTIVE
-          - INACTIVE
-          - PENDING
+          - value: ACTIVE
+          - value: INACTIVE
+          - value: PENDING
