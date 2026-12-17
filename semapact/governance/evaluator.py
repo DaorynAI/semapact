@@ -144,6 +144,8 @@ def _build_validation_outcome(candidate_contract: OpenDataContractStandard) -> V
         validate_contract_identities(candidate_contract)
         val_report = ContractValidator().validate(candidate_contract)
         for issue in val_report.issues:
+            if issue.is_warning:
+                continue
             val_issues.append(
                 _reason(
                     GovernanceReasonCode.VALIDATION_FAILED,

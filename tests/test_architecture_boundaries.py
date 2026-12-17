@@ -279,3 +279,23 @@ def test_release_classify_repo_outcome_functions_avoid_any_return_types() -> Non
 
     assert not violations, "Untyped CLI outcome signatures:\n" + "\n".join(violations)
 
+
+def test_no_ad_hoc_validation_severity_string_checks_outside_validator() -> None:
+    """Application and governance layers must use ValidationIssue.is_warning/is_error, not raw string checks."""
+    violations: list[str] = []
+    for pkg in ("application", "governance"):
+        for py_file in sorted((SEMAPACT_ROOT / pkg).rglob("*.py")):
+            rel = py_file.relative_to(REPO_ROOT).as_posix()
+            tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Compare):
+                    src = ast.unparse(node)
+                    if ".severity" in src and '"warning"' in src.replace("'", '"'):
+                        violations.append(
+                            f"{rel}:{node.lineno}: ad-hoc severity comparison `{src}` "
+                            "(use ValidationIssue.is_warning / is_error)"
+                        )
+
+    assert not violations, "Ad-hoc ValidationIssue severity string checks:\n" + "\n".join(violations)
+
+
