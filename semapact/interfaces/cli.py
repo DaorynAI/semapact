@@ -403,6 +403,40 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Exit non-zero when matching governance changes are detected (default: none)",
     )
 
+    validate_parser = subparsers.add_parser(
+        "validate",
+        help="Validate one or more ODCS contract files or directories (including plugin rules)",
+    )
+    validate_parser.add_argument(
+        "paths",
+        nargs="+",
+        help="One or more contract files or directories to validate",
+    )
+    validate_parser.add_argument(
+        "--include",
+        action="append",
+        default=[],
+        help="Repeatable glob pattern of relative contract paths to include",
+    )
+    validate_parser.add_argument(
+        "--exclude",
+        action="append",
+        default=[],
+        help="Repeatable glob pattern of relative contract paths to exclude",
+    )
+    validate_parser.add_argument(
+        "--strict",
+        action="store_true",
+        default=False,
+        help="Treat warnings as validation failures (non-zero exit code)",
+    )
+    validate_parser.add_argument(
+        "--format",
+        choices=["text", "json"],
+        default="text",
+        help="Output format (default: text)",
+    )
+
 
     doctor_parser = subparsers.add_parser(
         "doctor",
@@ -724,6 +758,14 @@ def main() -> int:
                 payload, outcome = run_release_classify_repo_command(args)
                 print(json.dumps(payload, indent=2, sort_keys=True))
                 return int(exit_code_from_outcome(outcome))
+
+        if args.command == "validate":
+            from semapact.interfaces.commands.validate_cmd import run_validate
+            from semapact.interfaces.outcomes import exit_code_from_outcome
+
+            validate_result = run_validate(args)
+            print(validate_result.output)
+            return int(exit_code_from_outcome(validate_result.outcome))
 
         from semapact.interfaces.outcomes import CliExitCode
         parser.error(f"Unknown command: {args.command}")

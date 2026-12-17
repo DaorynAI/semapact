@@ -13,14 +13,50 @@ from open_data_contract_standard.model import (
 
 from semapact.utils.schema_utils import contract_to_model
 
+_VALID_ISSUE_SEVERITIES: frozenset[str] = frozenset({"error", "warning"})
+
 
 @dataclass(slots=True)
 class ValidationIssue:
-    """Represents a contract validation issue."""
+    """Represents a contract validation issue with canonical severity."""
 
     path: str
     message: str
     severity: str = "error"
+
+    def __post_init__(self) -> None:
+        normalized = str(self.severity).strip().lower()
+        if normalized not in _VALID_ISSUE_SEVERITIES:
+            raise ValueError(
+                f"Invalid ValidationIssue severity {self.severity!r}; expected one of: error, warning"
+            )
+        self.severity = normalized
+
+    @property
+    def is_warning(self) -> bool:
+        return self.severity == "warning"
+
+    @property
+    def is_error(self) -> bool:
+        return self.severity == "error"
+
+
+def coerce_plugin_validation_issues(
+    hook_name: str,
+    items: Iterable[Any],
+) -> list[ValidationIssue]:
+    """Validate that every item returned by a validation plugin hook is a ValidationIssue."""
+    from semapact.exceptions import ValidationError as SemaPactValidationError
+
+    validated: list[ValidationIssue] = []
+    for item in items:
+        if not isinstance(item, ValidationIssue):
+            raise SemaPactValidationError(
+                f"Plugin hook '{hook_name}' returned invalid item of type "
+                f"{type(item).__name__}; expected ValidationIssue"
+            )
+        validated.append(item)
+    return validated
 
 
 @dataclass(slots=True)
@@ -36,10 +72,16 @@ class ContractValidator:
     """Validate ODCS schema structure and quality rule completeness."""
 
     def validate(
-        self, contract_input: OpenDataContractStandard | dict[str, Any] | str | Path
+        self,
+        contract_input: OpenDataContractStandard | dict[str, Any] | str | Path,
+        *,
+        path: str | Path | None = None,
     ) -> ValidationReport:
         from datacontract.data_contract import DataContract
         from pydantic import ValidationError
+
+        from semapact.core.plugin_registry import PluginRegistry
+        from semapact.exceptions import ValidationError as SemaPactValidationError
 
         issues: list[ValidationIssue] = []
 
@@ -54,9 +96,7 @@ class ContractValidator:
                     ValidationIssue(path=loc, message=error["msg"], severity="error")
                 )
         except Exception as e:
-            from semapact.exceptions import ValidationError as CHValidationError
-
-            raise CHValidationError(f"Failed to normalize contract: {e}") from e
+            raise SemaPactValidationError(f"Failed to normalize contract: {e}") from e
 
         if not contract:
             return ValidationReport(valid=False, issues=issues)
@@ -81,14 +121,29 @@ class ContractValidator:
                     )
 
         # 3. Advanced semantic checks and lifecycle validation
-        if contract:
-            issues.extend(self._validate_contract_lifecycle(contract))
-            if contract.schema_:
-                for schema_idx, schema_obj in enumerate(contract.schema_):
-                    issues.extend(self._validate_schema_object(schema_idx, schema_obj))
+        issues.extend(self._validate_contract_lifecycle(contract))
+        if contract.schema_:
+            for schema_idx, schema_obj in enumerate(contract.schema_):
+                issues.extend(self._validate_schema_object(schema_idx, schema_obj))
 
+        # 4. Read-only organization plugin rules (each plugin receives its own deep copy)
+        resolved_path = (
+            str(path)
+            if path is not None
+            else (str(contract_input) if isinstance(contract_input, (str, Path)) else None)
+        )
+        plugin_results = PluginRegistry.collect_hook(
+            "on_validate_contract",
+            contract,
+            path=resolved_path,
+            isolate_args=True,
+        )
+        issues.extend(coerce_plugin_validation_issues("on_validate_contract", plugin_results))
 
-        return ValidationReport(valid=not issues, issues=issues)
+        return ValidationReport(
+            valid=not any(issue.is_error for issue in issues),
+            issues=issues,
+        )
 
     def _validate_contract_lifecycle(
         self, contract: OpenDataContractStandard

@@ -24,12 +24,17 @@ from semapact.application.models.readiness import (
 )
 from semapact.application.models.reconciliation import RuntimeReconciliation
 from semapact.application.models.release import ReleaseBundle, ReleasePlanningResult
+from semapact.application.models.validation import (
+    FileValidationResult,
+    RepositoryValidationResult,
+)
 
 __all__ = [
     "BrokenHistoryReference",
     "ContractEvolution",
     "DeploymentBundle",
     "DeploymentExecutionResult",
+    "FileValidationResult",
     "build_deployment_bundle",
     "compute_deployment_bundle_digest",
     "GovernanceAnalysis",
@@ -42,5 +47,6 @@ __all__ = [
     "ReleaseBundle",
     "ReleaseEvolution",
     "ReleasePlanningResult",
+    "RepositoryValidationResult",
     "RuntimeReconciliation",
 ]

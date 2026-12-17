@@ -171,9 +171,14 @@ class SparkSqlContractExporter:
                     if loc:
                         stmt = f"{stmt}\nLOCATION '{loc}'"
 
-                    # Re-append comment at the absolute end
+                    # Re-append comment
                     if comment:
                         stmt = f"{stmt}\nCOMMENT {comment}"
+
+                    # Append deterministic Delta TBLPROPERTIES from schema customProperties
+                    delta_props = _collect_delta_tblproperties(schema_obj)
+                    if delta_props:
+                        stmt = f"{stmt}\n{_format_tblproperties_sql(delta_props)}"
 
                     new_statements.append(stmt)
 
@@ -420,6 +425,11 @@ def _constraint_name(table_name: str, column_name: str, suffix: str) -> str:
     return sanitized.strip("_")
 
 
+def _escape_sql_string(value: str) -> str:
+    """Escape single quotes for SQL string literals."""
+    return value.replace("'", "''")
+
+
 def _sql_literal(value: Any) -> str:
     """Convert Python values into Databricks SQL literals."""
     if value is None:
@@ -428,4 +438,31 @@ def _sql_literal(value: Any) -> str:
         return "TRUE" if value else "FALSE"
     if isinstance(value, (int, float)) and not isinstance(value, bool):
         return str(value)
-    return "'" + str(value).replace("'", "''") + "'"
+    return "'" + _escape_sql_string(str(value)) + "'"
+
+
+def _collect_delta_tblproperties(schema_obj: SchemaObject) -> list[tuple[str, str]]:
+    """Collect `delta.*` customProperties sorted deterministically by property key."""
+    collected: dict[str, str] = {}
+    for prop in schema_obj.customProperties or []:
+        key = str(getattr(prop, "property", "") or "").strip()
+        if not key.startswith("delta."):
+            continue
+        value = getattr(prop, "value", None)
+        if value is None:
+            continue
+        if isinstance(value, bool):
+            collected[key] = "true" if value else "false"
+        else:
+            collected[key] = str(value)
+    return sorted(collected.items(), key=lambda item: item[0])
+
+
+def _format_tblproperties_sql(properties: list[tuple[str, str]]) -> str:
+    """Render deterministic Spark/Databricks `TBLPROPERTIES (...)` clause."""
+    entries = [
+        f"  '{_escape_sql_string(key)}' = '{_escape_sql_string(val)}'"
+        for key, val in properties
+    ]
+    return "TBLPROPERTIES (\n" + ",\n".join(entries) + "\n)"
+

@@ -175,3 +175,40 @@ def test_export_contract_to_spark_sql_with_partitioning_and_format():
 
     assert idx_using < idx_partition < idx_location < idx_comment
 
+
+def test_export_contract_to_spark_sql_renders_delta_tblproperties_deterministically():
+    contract = {
+        "apiVersion": "v3.1.0",
+        "kind": "DataContract",
+        "id": "delta-props-contract",
+        "schema": [
+            {
+                "name": "events",
+                "customProperties": [
+                    {"property": "delta.logRetentionDuration", "value": "interval 30 days"},
+                    {"property": "delta.autoOptimize.optimizeWrite", "value": True},
+                    {"property": "delta.deletedFileRetentionDuration", "value": "interval 7 days"},
+                    {"property": "custom.nonDeltaProp", "value": "ignored"},
+                ],
+                "properties": [
+                    {"name": "event_id", "logicalType": "string", "required": True},
+                ],
+            }
+        ],
+    }
+
+    ddl = export_contract_to_spark_sql(contract, sql_server_type="databricks")
+
+    assert "TBLPROPERTIES (" in ddl
+    assert "'delta.autoOptimize.optimizeWrite' = 'true'" in ddl
+    assert "'delta.deletedFileRetentionDuration' = 'interval 7 days'" in ddl
+    assert "'delta.logRetentionDuration' = 'interval 30 days'" in ddl
+    assert "custom.nonDeltaProp" not in ddl
+
+    # Deterministic alphabetical ordering
+    idx_auto = ddl.index("'delta.autoOptimize.optimizeWrite'")
+    idx_del = ddl.index("'delta.deletedFileRetentionDuration'")
+    idx_log = ddl.index("'delta.logRetentionDuration'")
+    assert idx_auto < idx_del < idx_log
+
+
