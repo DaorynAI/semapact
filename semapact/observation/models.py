@@ -7,6 +7,7 @@ never governed truth by itself.
 
 from __future__ import annotations
 
+import builtins
 import json
 from datetime import datetime
 from enum import Enum
@@ -49,7 +50,7 @@ class ObservedPropertyIdentity(ObservationModel):
     asset: ObservedAssetIdentity
     property: str
 
-    @property
+    @builtins.property
     def canonical_key(self) -> tuple[str, ...]:
         """Return the case-normalized property identity key."""
         return (*self.asset.canonical_key, self.property.casefold())

@@ -258,7 +258,7 @@ class DatabricksDeploymentAdapter(DeploymentOrchestrator):
                 raise RuntimeError(
                     "Databricks table tag query returned an invalid row"
                 )
-            key, value = row
+            key, value = str(row[0]), str(row[1])
             if key in current:
                 raise RuntimeError(
                     f"Databricks table tag query returned duplicate key: {key}"

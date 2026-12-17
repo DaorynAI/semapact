@@ -134,6 +134,26 @@ select = ["E9", "F", "B", "S", "I", "E722"]
 "tests/**/*.py" = ["S101", "S105", "S106", "S108", "S603", "S607", "S608"]
 "semapact/devops/pr_creator.py" = ["S603", "S607"]
 
+[tool.mypy]
+python_version = "3.12"
+ignore_missing_imports = true
+warn_unused_ignores = true
+warn_redundant_casts = true
+files = [
+  "semapact/application",
+  "semapact/approval",
+  "semapact/contractops",
+  "semapact/deployment",
+  "semapact/governance",
+  "semapact/history",
+  "semapact/lifecycle",
+  "semapact/observation",
+  "semapact/reconciliation",
+  "semapact/revision",
+  "semapact/runtime",
+  "semapact/versioning.py",
+]
+
 [tool.setuptools.packages.find]
 include = ["semapact*"]
 

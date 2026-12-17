@@ -106,7 +106,9 @@ class SemaPactConfigSchema(BaseModel):
     history: HistoryConfig | None = None
 
 
-_OPERATIONAL_HISTORY_ADAPTER = TypeAdapter(OperationalHistoryConfig)
+_OPERATIONAL_HISTORY_ADAPTER: TypeAdapter[OperationalHistoryConfig] = TypeAdapter(
+    OperationalHistoryConfig
+)
 
 
 def parse_databricks_config(value: object) -> DatabricksConfig | None:

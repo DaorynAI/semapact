@@ -349,7 +349,7 @@ class ContractMergeEngine:
         )
         # Quality rules represent governance lifecycle state and must be merged by rule identity.
         if hasattr(merged, "quality"):
-            merged.quality = _combine_quality_rules_models(  # type: ignore[attr-defined]
+            merged.quality = _combine_quality_rules_models(
                 getattr(target_model, "quality", None),
                 getattr(source_model, "quality", None),
             )

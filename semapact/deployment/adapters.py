@@ -36,7 +36,9 @@ class RuntimeReleaseMetadataProjector(Protocol):
 class DeploymentAdapter(ABC):
     """Own the complete provider-neutral deployment lifecycle entrypoints."""
 
-    key: str
+    @property
+    @abstractmethod
+    def key(self) -> str: ...
 
     @abstractmethod
     def validate(self, plan: DeploymentPlan) -> None:

@@ -37,11 +37,36 @@ jobs:
       - name: Run static checks
         run: uvx ruff check .
 
+      - name: Run type checks (core domain & application)
+        if: matrix.python-version == '3.12'
+        run: uv run --with mypy mypy
+
       - name: Run tests
         run: uv run pytest
 
       - name: Verify package build
         run: uv build
+
+  security-audit:
+    name: dependency-audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v7
+
+      - name: Export locked requirements and run pip-audit
+        run: |
+          uv export --frozen --no-dev --no-hashes --no-emit-project --format requirements-txt -o /tmp/requirements-lock.txt
+          uvx pip-audit -r /tmp/requirements-lock.txt --no-deps --disable-pip
 
   package-smoke:
     name: minimal-wheel

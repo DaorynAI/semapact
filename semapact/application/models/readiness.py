@@ -46,7 +46,7 @@ class ReadinessReport(BaseModel):
     runtime_target: str
     checks: tuple[ReadinessCheck, ...]
 
-    @computed_field
+    @computed_field  # type: ignore[prop-decorator]
     @property
     def ready(self) -> bool:
         """Required checks must pass; optional warnings do not block readiness."""
