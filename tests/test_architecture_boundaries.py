@@ -209,3 +209,73 @@ def test_application_does_not_import_private_domain_symbols() -> None:
                             )
 
     assert not violations, "Private cross-package domain imports:\n" + "\n".join(violations)
+
+
+def test_single_authority_for_odcs_yaml_parsing_in_application() -> None:
+    """Application services must delegate ODCS YAML parsing to semapact.core.loader (one authority)."""
+    violations: list[str] = []
+
+    for py_file in sorted((SEMAPACT_ROOT / "application").rglob("*.py")):
+        rel = py_file.relative_to(REPO_ROOT).as_posix()
+        tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+                if (
+                    isinstance(node.func.value, ast.Name)
+                    and node.func.value.id == "OpenDataContractStandard"
+                    and node.func.attr in {"model_validate", "from_string", "from_file"}
+                ):
+                    violations.append(
+                        f"{rel}:{node.lineno}: direct OpenDataContractStandard.{node.func.attr}() "
+                        "duplicates ODCS parsing authority (use semapact.core.loader.parse_contract_text)"
+                    )
+
+    assert not violations, "Duplicate ODCS parsing in application layer:\n" + "\n".join(violations)
+
+
+def test_no_duplicate_path_normalization_helpers_in_application_services() -> None:
+    """Path normalization in application/services must have at most one canonical helper."""
+    matches: list[str] = []
+    services_dir = SEMAPACT_ROOT / "application" / "services"
+    for py_file in sorted(services_dir.glob("*.py")):
+        rel = py_file.relative_to(REPO_ROOT).as_posix()
+        tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.FunctionDef) and (
+                node.name.startswith("_normalize_") and node.name.endswith("_path")
+            ):
+                matches.append(f"{rel}:{node.lineno}:{node.name}")
+
+    assert len(matches) <= 1, (
+        "Duplicate path normalization helpers in application/services "
+        "(consolidate into one shared helper):\n" + "\n".join(matches)
+    )
+
+
+def test_release_classify_repo_outcome_functions_avoid_any_return_types() -> None:
+    """CLI outcome resolvers in release_cmd.py must use concrete types, not Any."""
+    release_cmd = SEMAPACT_ROOT / "interfaces" / "commands" / "release_cmd.py"
+    tree = ast.parse(release_cmd.read_text(encoding="utf-8"), filename=str(release_cmd))
+    targets = {"run_release_classify_repo_command", "resolve_classify_repo_outcome"}
+    violations: list[str] = []
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.FunctionDef) and node.name in targets:
+            if node.returns is None:
+                violations.append(f"{node.name}: missing return type annotation")
+            else:
+                ret_src = ast.unparse(node.returns)
+                if "ProcessOutcome" not in ret_src:
+                    violations.append(
+                        f"{node.name}: return annotation {ret_src!r} must specify ProcessOutcome (not Any)"
+                    )
+            if node.name == "resolve_classify_repo_outcome":
+                first_arg = node.args.args[0] if node.args.args else None
+                ann_src = ast.unparse(first_arg.annotation) if first_arg and first_arg.annotation else ""
+                if "RepositoryContractChange" not in ann_src:
+                    violations.append(
+                        f"{node.name}: results annotation {ann_src!r} must specify RepositoryContractChange (not Any)"
+                    )
+
+    assert not violations, "Untyped CLI outcome signatures:\n" + "\n".join(violations)
+

@@ -1,10 +1,19 @@
+from __future__ import annotations
+
 import argparse
 import json
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from semapact.application.services.governance import GovernanceService
 from semapact.application.services.release_planning import ReleasePlanningService
+
+if TYPE_CHECKING:
+    from semapact.application.services.repository_classification import (
+        RepositoryContractChange,
+    )
+    from semapact.interfaces.outcomes import ProcessOutcome
 
 
 def run_release_assess(args: argparse.Namespace) -> dict[str, Any]:
@@ -192,7 +201,7 @@ def run_release_classify_repo(args: argparse.Namespace) -> dict[str, Any]:
 
 def run_release_classify_repo_command(
     args: argparse.Namespace,
-) -> tuple[dict[str, Any], Any]:
+) -> tuple[dict[str, Any], ProcessOutcome]:
     from semapact.application.services.repository_classification import (
         classify_contracts_against_git_ref,
         classify_contracts_in_repo,
@@ -237,7 +246,11 @@ def run_release_classify_repo_command(
     return payload, outcome
 
 
-def resolve_classify_repo_outcome(results: list[Any], *, fail_on: str) -> Any:
+def resolve_classify_repo_outcome(
+    results: Sequence[RepositoryContractChange],
+    *,
+    fail_on: str,
+) -> ProcessOutcome:
     """Resolve standardized ProcessOutcome for `release classify-repo --fail-on`."""
     from semapact.governance import DecisionResult
     from semapact.interfaces.outcomes import ProcessOutcome
@@ -259,15 +272,20 @@ def resolve_classify_repo_outcome(results: list[Any], *, fail_on: str) -> Any:
     if fail_on == "block":
         return ProcessOutcome.SUCCESS
 
+    has_removed_governed = any(
+        item.status == "removed" and bool(item.contract_id)
+        for item in results
+    )
+
     if fail_on == "breaking":
-        has_breaking = any(
+        has_breaking = has_removed_governed or any(
             item.governance_decision is not None and item.governance_decision.breaking
             for item in results
         )
         return ProcessOutcome.REVIEW_REQUIRED if has_breaking else ProcessOutcome.SUCCESS
 
     if fail_on == "review":
-        has_review = any(
+        has_review = has_removed_governed or any(
             item.governance_decision is not None
             and item.governance_decision.decision is DecisionResult.REVIEW
             for item in results

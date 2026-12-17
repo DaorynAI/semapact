@@ -549,3 +549,172 @@ def test_matches_path_filters_globstar_semantics() -> None:
     assert not matches_path_filters("orchestration/dag.yaml", exclude=("orchestration/**",))
     assert matches_path_filters("orchestration_v2/dag.yaml", exclude=("orchestration/**",))
 
+
+# ---------------------------------------------------------------------------
+# 5. First-principles audit guardrails (P0/P1 invariants)
+# ---------------------------------------------------------------------------
+
+
+def test_git_base_ref_uses_merge_base_when_main_advances_ahead_of_pr_branch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """P0: Advancing main after branching must not cause unrelated reverse diffs in a PR."""
+    repo = tmp_path / "repo"
+    _init_git_repo(repo)
+
+    dump_yaml(_make_contract(contract_id="orders"), repo / "contracts" / "orders.yaml")
+    dump_yaml(_make_contract(contract_id="billing"), repo / "contracts" / "billing.yaml")
+    _commit_all(repo, "initial main")
+
+    # PR branch modifies only contracts/orders.yaml (non-breaking description edit)
+    _git(repo, "checkout", "-b", "feature/pr-orders-doc")
+    dump_yaml(
+        _make_contract(contract_id="orders", description_usage="PR doc update"),
+        repo / "contracts" / "orders.yaml",
+    )
+    _commit_all(repo, "pr change")
+
+    # Meanwhile, main advances with unrelated commits (new contract + additive column on billing)
+    _git(repo, "checkout", "main")
+    dump_yaml(_make_contract(contract_id="main-only"), repo / "contracts" / "main_only.yaml")
+    dump_yaml(
+        _make_contract(
+            contract_id="billing",
+            columns=[
+                {"name": "order_id", "logicalType": "string", "required": True},
+                {"name": "amount", "logicalType": "number", "required": False},
+                {"name": "tax", "logicalType": "number", "required": False},
+            ],
+        ),
+        repo / "contracts" / "billing.yaml",
+    )
+    _commit_all(repo, "unrelated main advance")
+
+    # Back on PR branch, classify against main must ONLY see orders.yaml (not reverse diffs from main)
+    _git(repo, "checkout", "feature/pr-orders-doc")
+    code, stdout, stderr = _run_cli(
+        monkeypatch,
+        capsys,
+        "release",
+        "classify-repo",
+        "--base-ref",
+        "main",
+        "--repository-root",
+        str(repo),
+        "--fail-on",
+        "breaking",
+    )
+    assert code == int(CliExitCode.SUCCESS), stderr
+    payload = json.loads(stdout)
+    assert [item["contract_repo_path"] for item in payload["contracts"]] == [
+        "contracts/orders.yaml"
+    ]
+    assert payload["contracts"][0]["status"] == "changed"
+
+
+def test_deleting_governed_contract_fails_breaking_and_review_gates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """P0: Deleting a valid governed contract must not bypass --fail-on breaking/review."""
+    repo = tmp_path / "repo"
+    _init_git_repo(repo)
+
+    dump_yaml(_make_contract(contract_id="orders"), repo / "contracts" / "orders.yaml")
+    _commit_all(repo, "base")
+
+    (repo / "contracts" / "orders.yaml").unlink()
+
+    code_none, out_none, _ = _run_cli(
+        monkeypatch, capsys, "release", "classify-repo",
+        "--base-ref", "main", "--repository-root", str(repo), "--fail-on", "none",
+    )
+    assert code_none == int(CliExitCode.SUCCESS)
+    assert json.loads(out_none)["contracts"][0]["status"] == "removed"
+
+    code_breaking, _, _ = _run_cli(
+        monkeypatch, capsys, "release", "classify-repo",
+        "--base-ref", "main", "--repository-root", str(repo), "--fail-on", "breaking",
+    )
+    assert code_breaking == int(CliExitCode.REVIEW_REQUIRED)
+
+    code_review, _, _ = _run_cli(
+        monkeypatch, capsys, "release", "classify-repo",
+        "--base-ref", "main", "--repository-root", str(repo), "--fail-on", "review",
+    )
+    assert code_review == int(CliExitCode.REVIEW_REQUIRED)
+
+
+def test_git_base_ref_resolves_repo_and_ref_once_not_per_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """P1: Git toplevel/ref resolution must be O(1), not repeated per changed file."""
+    import semapact.application.services.git_diff as git_diff_mod
+    from semapact.application.services.repository_classification import (
+        classify_contracts_against_git_ref,
+    )
+
+    repo = tmp_path / "repo"
+    _init_git_repo(repo)
+    for idx in range(4):
+        dump_yaml(
+            _make_contract(contract_id=f"c-{idx}"),
+            repo / "contracts" / f"c_{idx}.yaml",
+        )
+    _commit_all(repo, "base")
+
+    for idx in range(4):
+        dump_yaml(
+            _make_contract(contract_id=f"c-{idx}", description_usage=f"updated {idx}"),
+            repo / "contracts" / f"c_{idx}.yaml",
+        )
+
+    git_invocations: list[list[str]] = []
+    real_run = git_diff_mod.subprocess.run
+
+    def _spy_run(cmd: list[str], *args: Any, **kwargs: Any) -> Any:
+        git_invocations.append(list(cmd))
+        return real_run(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(git_diff_mod.subprocess, "run", _spy_run)
+
+    results = classify_contracts_against_git_ref(base_ref="main", repository_root=repo)
+    assert len(results) == 4
+    rev_parse_calls = [cmd for cmd in git_invocations if "rev-parse" in cmd]
+    assert len(rev_parse_calls) <= 2, f"Expected O(1) rev-parse calls, got {len(rev_parse_calls)}: {rev_parse_calls}"
+
+
+def test_non_utf8_corrupted_base_repaired_by_valid_candidate_does_not_crash(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """P1: Non-UTF-8 corrupted base bytes repaired by valid ODCS must emit repaired, not RUNTIME_ERROR."""
+    repo = tmp_path / "repo"
+    _init_git_repo(repo)
+
+    (repo / "contracts").mkdir(parents=True)
+    (repo / "contracts" / "binary_corrupt.yaml").write_bytes(b"\xff\xfe\x00not valid utf8")
+    _commit_all(repo, "commit binary-corrupted base")
+
+    dump_yaml(
+        _make_contract(contract_id="repaired-binary", version="1.0.0"),
+        repo / "contracts" / "binary_corrupt.yaml",
+    )
+
+    code, stdout, stderr = _run_cli(
+        monkeypatch,
+        capsys,
+        "release",
+        "classify-repo",
+        "--base-ref",
+        "main",
+        "--repository-root",
+        str(repo),
+        "--fail-on",
+        "breaking",
+    )
+    assert code == int(CliExitCode.SUCCESS), stderr
+    payload = json.loads(stdout)
+    assert len(payload["contracts"]) == 1
+    assert payload["contracts"][0]["status"] == "repaired"
+    assert payload["contracts"][0]["warnings"]
+
+

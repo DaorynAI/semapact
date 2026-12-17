@@ -1,7 +1,8 @@
 """Read-only Git diff and revision content adapter for repository governance checks.
 
 All commands executed by this module are strictly read-only (`rev-parse`,
-`diff`, `ls-files`, `show`) and never mutate the working tree, index, or refs.
+`merge-base`, `diff`, `ls-files`, `show`) and never mutate the working tree,
+index, or refs.
 """
 
 from __future__ import annotations
@@ -26,12 +27,29 @@ class GitChangedFile:
     status: GitChangeStatus
 
 
+@dataclass(frozen=True, slots=True)
+class GitBaseTarget:
+    """Pre-resolved read-only Git repository root and effective base commit."""
+
+    toplevel: Path
+    base_ref: str
+    commit_sha: str
+
+
+def normalize_repo_path(path: str) -> str:
+    """Normalize a repository-relative path to canonical POSIX form."""
+    normalized = path.replace("\\", "/").lstrip("/")
+    while normalized.startswith("./"):
+        normalized = normalized[2:]
+    return normalized
+
+
 def resolve_git_toplevel(repository_root: str | Path) -> Path:
     """Resolve the canonical top-level directory of a Git repository."""
     root = Path(repository_root).expanduser().resolve()
     if not root.exists():
         raise ValidationError(f"Repository root does not exist: {root}")
-    output = _run_git(root, ["rev-parse", "--show-toplevel"])
+    output = _run_git_text(root, ["rev-parse", "--show-toplevel"])
     toplevel = output.strip()
     if not toplevel:
         raise ValidationError(f"Unable to determine Git repository root for: {root}")
@@ -40,35 +58,42 @@ def resolve_git_toplevel(repository_root: str | Path) -> Path:
 
 def verify_git_ref(repository_root: str | Path, base_ref: str) -> str:
     """Validate and resolve a Git reference to a commit SHA (fail-closed)."""
-    ref = base_ref.strip()
-    if not ref:
-        raise ValidationError("Git base reference must be a non-empty ref")
-    if ref.startswith("-"):
-        raise ValidationError(f"Invalid Git base reference: {base_ref!r}")
     toplevel = resolve_git_toplevel(repository_root)
-    output = _run_git(toplevel, ["rev-parse", "--verify", "--end-of-options", f"{ref}^{{commit}}"])
-    commit_sha = output.strip()
-    if not commit_sha:
-        raise ValidationError(f"Unable to resolve Git base reference: {base_ref!r}")
-    return commit_sha
+    return _verify_ref_in_toplevel(toplevel, base_ref)
+
+
+def resolve_git_base_target(repository_root: str | Path, base_ref: str) -> GitBaseTarget:
+    """Resolve repository root and effective PR merge-base commit once (O(1)).
+
+    Uses `git merge-base <base_ref> HEAD` so that when `base_ref` (e.g. `origin/main`)
+    advances ahead of a PR branch, only changes introduced by the PR/working tree
+    are evaluated. Falls back to the resolved `base_ref` commit when no common
+    ancestor exists (e.g. shallow clone or unrelated history).
+    """
+    toplevel = resolve_git_toplevel(repository_root)
+    ref_commit = _verify_ref_in_toplevel(toplevel, base_ref)
+    effective_commit = _resolve_merge_base(toplevel, ref_commit) or ref_commit
+    return GitBaseTarget(
+        toplevel=toplevel,
+        base_ref=base_ref.strip(),
+        commit_sha=effective_commit,
+    )
 
 
 def list_changed_files_against_ref(
     repository_root: str | Path,
     base_ref: str,
 ) -> list[GitChangedFile]:
-    """List files added, modified, deleted, or untracked relative to `base_ref`.
+    """List files added, modified, deleted, or untracked relative to `base_ref`."""
+    target = resolve_git_base_target(repository_root, base_ref)
+    return list_changed_files_for_target(target)
 
-    Uses `git diff --name-status --no-renames -z <commit>` plus
-    `git ls-files --others --exclude-standard -z` so complexity is O(changed files)
-    without scanning unchanged tracked files.
-    """
-    toplevel = resolve_git_toplevel(repository_root)
-    commit_sha = verify_git_ref(toplevel, base_ref)
 
-    diff_output = _run_git(
-        toplevel,
-        ["diff", "--name-status", "--no-renames", "-z", commit_sha],
+def list_changed_files_for_target(target: GitBaseTarget) -> list[GitChangedFile]:
+    """List files changed relative to a pre-resolved `GitBaseTarget` in O(changes)."""
+    diff_output = _run_git_text(
+        target.toplevel,
+        ["diff", "--name-status", "--no-renames", "-z", target.commit_sha],
     )
     by_path: dict[str, GitChangeStatus] = {}
     if diff_output:
@@ -77,7 +102,7 @@ def list_changed_files_against_ref(
             tokens.pop()
         if len(tokens) % 2 != 0:
             raise ValidationError(
-                f"Unexpected git diff --name-status -z output for ref {base_ref!r}"
+                f"Unexpected git diff --name-status -z output for ref {target.base_ref!r}"
             )
         for index in range(0, len(tokens), 2):
             raw_status = tokens[index]
@@ -85,19 +110,19 @@ def list_changed_files_against_ref(
             status_code = raw_status[:1]
             if status_code not in _SUPPORTED_STATUSES:
                 continue
-            normalized_path = _normalize_repo_path(raw_path)
+            normalized_path = normalize_repo_path(raw_path)
             if normalized_path:
                 by_path[normalized_path] = status_code  # type: ignore[assignment]
 
-    untracked_output = _run_git(
-        toplevel,
+    untracked_output = _run_git_text(
+        target.toplevel,
         ["ls-files", "--others", "--exclude-standard", "-z"],
     )
     if untracked_output:
         for raw_path in untracked_output.split("\0"):
             if not raw_path:
                 continue
-            normalized_path = _normalize_repo_path(raw_path)
+            normalized_path = normalize_repo_path(raw_path)
             if normalized_path and normalized_path not in by_path:
                 by_path[normalized_path] = "A"
 
@@ -113,36 +138,70 @@ def read_file_at_ref(
     relative_path: str,
 ) -> str:
     """Read UTF-8 file contents at `<base_ref>:<relative_path>` via `git show`."""
-    toplevel = resolve_git_toplevel(repository_root)
-    commit_sha = verify_git_ref(toplevel, base_ref)
-    normalized_path = _normalize_repo_path(relative_path)
+    target = resolve_git_base_target(repository_root, base_ref)
+    return read_file_for_target(target, relative_path)
+
+
+def read_file_for_target(target: GitBaseTarget, relative_path: str) -> str:
+    """Read UTF-8 file contents at `<target.commit_sha>:<relative_path>` via `git show`."""
+    normalized_path = normalize_repo_path(relative_path)
     if not normalized_path:
         raise ValidationError("Relative path must be non-empty when reading from Git")
-    return _run_git(toplevel, ["show", f"{commit_sha}:{normalized_path}"])
+    return _run_git_text(target.toplevel, ["show", f"{target.commit_sha}:{normalized_path}"])
 
 
-def _normalize_repo_path(path: str) -> str:
-    normalized = path.replace("\\", "/").lstrip("/")
-    while normalized.startswith("./"):
-        normalized = normalized[2:]
-    return normalized
-
-
-def _run_git(cwd: Path, args: list[str]) -> str:
-    git_executable = shutil.which("git")
-    if not git_executable:
-        raise ValidationError("Git executable not found on PATH")
-    proc = subprocess.run(  # noqa: S603
-        [git_executable, *args],
-        cwd=str(cwd),
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        check=False,
+def _verify_ref_in_toplevel(toplevel: Path, base_ref: str) -> str:
+    ref = base_ref.strip()
+    if not ref:
+        raise ValidationError("Git base reference must be a non-empty ref")
+    if ref.startswith("-"):
+        raise ValidationError(f"Invalid Git base reference: {base_ref!r}")
+    output = _run_git_text(
+        toplevel,
+        ["rev-parse", "--verify", "--end-of-options", f"{ref}^{{commit}}"],
     )
+    commit_sha = output.strip()
+    if not commit_sha:
+        raise ValidationError(f"Unable to resolve Git base reference: {base_ref!r}")
+    return commit_sha
+
+
+def _resolve_merge_base(toplevel: Path, ref_commit: str) -> str | None:
+    proc = _run_git_raw(toplevel, ["merge-base", ref_commit, "HEAD"])
     if proc.returncode != 0:
-        detail = (proc.stderr or proc.stdout or "").strip()
+        return None
+    try:
+        sha = proc.stdout.decode("utf-8").strip()
+    except UnicodeDecodeError:
+        return None
+    return sha or None
+
+
+def _run_git_text(cwd: Path, args: list[str]) -> str:
+    proc = _run_git_raw(cwd, args)
+    if proc.returncode != 0:
+        detail = (
+            proc.stderr.decode("utf-8", errors="replace")
+            or proc.stdout.decode("utf-8", errors="replace")
+        ).strip()
         raise ValidationError(
             f"Git command failed (`git {' '.join(args)}`): {detail or f'exit code {proc.returncode}'}"
         )
-    return proc.stdout
+    try:
+        return proc.stdout.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ValidationError(
+            f"Git output for `git {' '.join(args)}` is not valid UTF-8: {exc}"
+        ) from exc
+
+
+def _run_git_raw(cwd: Path, args: list[str]) -> subprocess.CompletedProcess[bytes]:
+    git_executable = shutil.which("git")
+    if not git_executable:
+        raise ValidationError("Git executable not found on PATH")
+    return subprocess.run(  # noqa: S603
+        [git_executable, *args],
+        cwd=str(cwd),
+        capture_output=True,
+        check=False,
+    )

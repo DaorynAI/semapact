@@ -54,6 +54,41 @@ class ContractLoader:
         )
 
 
+def parse_contract_text(
+    contract_text: str,
+    *,
+    source_label: str = "",
+) -> OpenDataContractStandard:
+    """Parse and validate ODCS 3.x YAML text into an OpenDataContractStandard model."""
+    label_suffix = f" '{source_label}'" if source_label else ""
+    try:
+        payload = yaml.safe_load(contract_text)
+    except yaml.YAMLError as exc:
+        raise ValidationError(f"Invalid YAML in contract{label_suffix}: {exc}") from exc
+
+    if not isinstance(payload, dict):
+        raise ValidationError(
+            f"Contract{label_suffix} YAML must deserialize into a mapping object"
+        )
+
+    spec_version = payload.get("dataContractSpecification") or payload.get("apiVersion", "")
+    if not (str(spec_version).startswith("3.") or str(spec_version).startswith("v3.")):
+        raise ValidationError(
+            f"SemaPact requires ODCS version 3.x{label_suffix}, found: {spec_version}"
+        )
+
+    try:
+        return OpenDataContractStandard.model_validate(payload)
+    except Exception as exc:
+        from pydantic import ValidationError as PydanticValidationError
+
+        if isinstance(exc, PydanticValidationError):
+            raise ValidationError(
+                f"ODCS contract validation failed{label_suffix}: {exc}"
+            ) from exc
+        raise
+
+
 def load_contract(
     contract_path: str,
     runtime_context: RuntimeContext | str | None = None,
@@ -69,22 +104,7 @@ def load_contract(
     contract_text = read_contract_text(
         contract_path, resolved_context, credential=credential
     )
-    payload = yaml.safe_load(contract_text)
-    if not isinstance(payload, dict):
-        raise ValidationError("Contract YAML must deserialize into a mapping object")
-        
-    spec_version = payload.get("dataContractSpecification") or payload.get("apiVersion", "")
-    if not (str(spec_version).startswith("3.") or str(spec_version).startswith("v3.")):
-        raise ValidationError(f"SemaPact requires ODCS version 3.x, found: {spec_version}")
-        
-    try:
-        return OpenDataContractStandard.model_validate(payload)
-    except Exception as exc:
-        from pydantic import ValidationError as PydanticValidationError
-
-        if isinstance(exc, PydanticValidationError):
-            raise ValidationError(f"ODCS contract validation failed: {exc}") from exc
-        raise
+    return parse_contract_text(contract_text, source_label=contract_path)
 
 
 
