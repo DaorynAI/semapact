@@ -1,8 +1,11 @@
 import argparse
 import os
-import pytest
-from semapact.interfaces.commands.utils import _get_repo_path
 from unittest.mock import patch
+
+import pytest
+
+from semapact.interfaces.commands.utils import _get_repo_path
+
 
 def test_get_repo_path_from_args():
     args = argparse.Namespace(repo_path="/path/from/args")

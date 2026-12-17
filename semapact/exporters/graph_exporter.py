@@ -1,12 +1,13 @@
 import json
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import List, Union, Dict, Any
 from pathlib import Path
+from typing import Any, Dict, List, Union
 
-from open_data_contract_standard.model import OpenDataContractStandard
-from semapact.utils.schema_utils import contract_to_model
 from datacontract.export.exporter import Exporter
+from open_data_contract_standard.model import OpenDataContractStandard
+
+from semapact.utils.schema_utils import contract_to_model
 
 
 @dataclass

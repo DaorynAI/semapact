@@ -24,7 +24,6 @@ from semapact.exceptions import ValidationError
 from semapact.observation.models import ObservedAsset
 from semapact.schema.comparison import SchemaAssetState, SchemaPropertyState
 
-
 _UNRESOLVED_SQL_TYPES = {
     exp.DataType.Type.UNKNOWN,
     exp.DataType.Type.USERDEFINED,

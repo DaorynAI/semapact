@@ -5,6 +5,7 @@ import sys
 
 import pytest
 
+from semapact.application.models.reconciliation import RuntimeReconciliation
 from semapact.interfaces import cli
 from semapact.interfaces.commands import reconcile_cmd
 from semapact.interfaces.commands.reconcile_cmd import ReconcileCommandResult
@@ -18,7 +19,6 @@ from semapact.reconciliation import (
     RuntimeDriftStatus,
     RuntimeReasonCode,
 )
-from semapact.application.models.reconciliation import RuntimeReconciliation
 
 
 def _analysis() -> RuntimeReconciliation:

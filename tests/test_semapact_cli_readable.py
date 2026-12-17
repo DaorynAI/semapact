@@ -3,10 +3,8 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from open_data_contract_standard.model import SchemaProperty
-
 from semapact.interfaces import cli
-from semapact.utils.yaml_utils import dump_yaml, load_yaml
+from semapact.utils.yaml_utils import dump_yaml
 
 TEST_EFFECTIVE_DATE = "2026-08-13"
 

@@ -5,11 +5,6 @@ from typing import Any
 
 from semapact.application.services.governance import GovernanceService
 from semapact.application.services.release_planning import ReleasePlanningService
-from semapact.interfaces.commands.utils import (
-    _build_git_config,
-    _get_repo_path,
-)
-
 
 
 def run_release_assess(args: argparse.Namespace) -> dict[str, Any]:
@@ -57,11 +52,10 @@ def run_release_finalize(args: argparse.Namespace) -> dict[str, Any]:
     from semapact.application.models.release import ReleaseBundle
     from semapact.application.services.release_approval import ReleaseApprovalResolver
     from semapact.application.services.release_workflow import ReleaseFinalizer
+    from semapact.approval import ApprovalRecord
     from semapact.governance import DecisionResult
     from semapact.platforms.git import GitWorkingTreeHistoryRepository
     from semapact.utils.yaml_utils import dump_yaml
-
-    from semapact.approval import ApprovalRecord
 
     bundle = _load_model(args.bundle, ReleaseBundle)
     repository = GitWorkingTreeHistoryRepository(args.repository_root)

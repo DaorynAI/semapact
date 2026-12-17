@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 from enum import Enum
 from typing import Any
-from pydantic import BaseModel, ConfigDict, JsonValue
 
 from open_data_contract_standard.model import (
     CustomProperty,
@@ -14,6 +13,8 @@ from open_data_contract_standard.model import (
     SchemaObject,
     SchemaProperty,
 )
+from pydantic import BaseModel, ConfigDict, JsonValue
+
 from semapact.governance_codes import GovernanceReasonCode
 from semapact.lifecycle.identity import (
     build_property_index,
@@ -25,7 +26,6 @@ from semapact.lifecycle.status import (
     is_explicitly_deprecated,
     resolve_declared_entity_lifecycle,
 )
-
 
 # ==============================================================================
 # ODCS Field Coverage Contract

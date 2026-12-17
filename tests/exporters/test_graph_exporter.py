@@ -1,9 +1,10 @@
-import pytest
-from pathlib import Path
 import json
+from pathlib import Path
+
+import pytest
+from datacontract.data_contract import DataContract
 
 from semapact.exporters.graph_exporter import GraphExporter
-from datacontract.data_contract import DataContract
 
 
 @pytest.fixture

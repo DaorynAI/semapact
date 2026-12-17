@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import argparse
-from dataclasses import dataclass
 import json
+from dataclasses import dataclass
 
 from semapact.application.models.readiness import ReadinessReport
 from semapact.application.services.readiness import ReadinessService

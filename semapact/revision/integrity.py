@@ -10,7 +10,6 @@ from semapact.odcs.serialization import canonical_contract_json
 from semapact.revision.models import ContractRevision, ContractRevisionSource
 from semapact.utils.deterministic import deterministic_uuid5
 
-
 SEMAPACT_CONTRACT_REVISION_NAMESPACE = uuid.UUID(
     "53dc6172-6f46-46b1-a9d6-f7d967b0635c"
 )

@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 import uuid
-from datetime import date
 
 from open_data_contract_standard.model import (
     OpenDataContractStandard,
@@ -30,8 +29,6 @@ from semapact.governance import evaluate_governance_decision
 from semapact.runtime import RuntimeAssetSpec, runtime_asset_specs_from_contract
 from semapact.utils.deterministic import canonical_compact_json, deterministic_uuid5
 from semapact.versioning import normalize_semver
-
-
 
 
 def _contract(

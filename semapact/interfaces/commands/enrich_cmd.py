@@ -1,5 +1,6 @@
 import argparse
 
+
 def run_enrich(args: argparse.Namespace) -> str:
     from semapact.tools.enricher import ContractEnricher
 

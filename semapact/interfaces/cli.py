@@ -4,7 +4,6 @@ import argparse
 import json
 from typing import TYPE_CHECKING
 
-
 if TYPE_CHECKING:
     pass
 
@@ -561,7 +560,10 @@ def main() -> int:
             return 0
 
         if args.command == "lifecycle":
-            from semapact.interfaces.commands.lifecycle_cmd import run_lifecycle_promote, run_lifecycle_deprecate
+            from semapact.interfaces.commands.lifecycle_cmd import (
+                run_lifecycle_deprecate,
+                run_lifecycle_promote,
+            )
             if args.lifecycle_command == "promote":
                 payload = run_lifecycle_promote(args)
                 print(json.dumps(payload, indent=2, sort_keys=True))
@@ -699,6 +701,7 @@ def main() -> int:
         return exc.code if isinstance(exc.code, int) else int(CliExitCode.RUNTIME_ERROR)
     except Exception as exc:
         import logging
+
         from semapact.exceptions import (
             GovernanceBlockedError,
             GovernanceReviewRequiredError,

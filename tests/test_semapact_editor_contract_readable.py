@@ -7,19 +7,19 @@ from open_data_contract_standard.model import (
 )
 
 from semapact.core.editor_semantics import (
-    contract_description_part,
-    contract_tags,
-    field_declared_lifecycle_status,
-    field_examples_text,
     contract_api_version,
     contract_data_product,
+    contract_description_part,
     contract_domain,
     contract_id,
     contract_kind,
     contract_name,
     contract_status,
+    contract_tags,
     contract_tenant,
     contract_version,
+    field_declared_lifecycle_status,
+    field_examples_text,
 )
 
 

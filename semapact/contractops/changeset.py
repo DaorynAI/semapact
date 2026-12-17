@@ -5,7 +5,6 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 from semapact.contractops.integrity import (
-    SEMAPACT_CHANGESET_NAMESPACE,
     compute_change_set_id,
 )
 from semapact.contractops.models import ChangeSet

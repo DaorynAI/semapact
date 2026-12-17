@@ -128,7 +128,11 @@ markers = [
 ]
 
 [tool.ruff.lint]
-select = ["E9", "F63", "F7", "F82", "E722", "B904"]
+select = ["E9", "F", "B", "S", "I", "E722"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**/*.py" = ["S101", "S105", "S106", "S108", "S603", "S607", "S608"]
+"semapact/devops/pr_creator.py" = ["S603", "S607"]
 
 [tool.setuptools.packages.find]
 include = ["semapact*"]

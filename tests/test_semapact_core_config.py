@@ -1,8 +1,11 @@
 import os
 from unittest import mock
+
 import pytest
 import yaml
+
 from semapact.core.config import ConfigManager
+
 
 @pytest.fixture
 def temp_config_dir(tmp_path):
@@ -27,7 +30,7 @@ def test_config_manager_hierarchy(temp_config_dir):
             # The config manager looks at Path.home() / ".config" / "semapact" / "config.yaml"
             # Let's adjust the mock to patch the exact paths in _load_configs
             
-            with mock.patch("semapact.core.config.ConfigManager._load_configs") as mock_load:
+            with mock.patch("semapact.core.config.ConfigManager._load_configs"):
                 # We will manually test the update nested logic instead of patching file reads
                 pass
                 

@@ -5,13 +5,14 @@ from __future__ import annotations
 import copy
 from datetime import date
 from unittest import mock
+
 import pytest
-from pydantic import ValidationError as PydanticValidationError
 from open_data_contract_standard.model import (
     OpenDataContractStandard,
     SchemaObject,
     SchemaProperty,
 )
+from pydantic import ValidationError as PydanticValidationError
 
 from semapact.change_context import ChangeContext
 from semapact.governance import (
@@ -24,8 +25,11 @@ from semapact.governance import (
 )
 from semapact.governance.models import ChangeEvidence, PolicyOutcome, ValidationOutcome
 from semapact.lifecycle.merge_engine import MergeConflict
-from semapact.orchestrator.pipeline import ContractPipeline, MergeResult, PipelineArtifacts
-
+from semapact.orchestrator.pipeline import (
+    ContractPipeline,
+    MergeResult,
+    PipelineArtifacts,
+)
 
 TEST_CONTEXT = ChangeContext(effective_date=date(2026, 1, 1))
 

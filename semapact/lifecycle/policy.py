@@ -1,12 +1,14 @@
 from __future__ import annotations
 
-import re
 import logging
-from collections.abc import Mapping, Set as AbstractSet
+import re
+from collections.abc import Mapping
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
 from typing import Any, Sequence
 
 from open_data_contract_standard.model import OpenDataContractStandard
+
 from semapact.governance_codes import GovernanceReasonCode
 from semapact.lifecycle.changes import (
     GovernanceChange,
@@ -19,8 +21,8 @@ from semapact.lifecycle.helpers import (
     decimal_scale_reduction,
 )
 from semapact.lifecycle.identity import (
-    build_schema_index,
     build_property_index,
+    build_schema_index,
     validate_contract_identities,
 )
 from semapact.lifecycle.status import (

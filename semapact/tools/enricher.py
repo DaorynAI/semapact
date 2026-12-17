@@ -1,23 +1,25 @@
 import concurrent.futures
+
 from open_data_contract_standard.model import (
-    OpenDataContractStandard,
     CustomProperty,
-    Relationship,
     DataQuality,
+    OpenDataContractStandard,
+    Relationship,
 )
-from semapact.tools.llm_client import BaseLLMProvider, OpenAILLMProvider
+
 from semapact.constants import (
-    LABEL_SYSTEM_PROMPT_TEMPLATE,
-    LABEL_USER_PROMPT_TEMPLATE,
-    JOIN_SYSTEM_PROMPT_TEMPLATE,
-    JOIN_USER_PROMPT_TEMPLATE,
-    TABLE_DESC_SYSTEM_PROMPT_TEMPLATE,
-    TABLE_DESC_USER_PROMPT_TEMPLATE,
     COLUMN_DESC_SYSTEM_PROMPT_TEMPLATE,
     COLUMN_DESC_USER_PROMPT_TEMPLATE,
+    JOIN_SYSTEM_PROMPT_TEMPLATE,
+    JOIN_USER_PROMPT_TEMPLATE,
+    LABEL_SYSTEM_PROMPT_TEMPLATE,
+    LABEL_USER_PROMPT_TEMPLATE,
     QUALITY_SUGGESTION_SYSTEM_PROMPT_TEMPLATE,
     QUALITY_SUGGESTION_USER_PROMPT_TEMPLATE,
+    TABLE_DESC_SYSTEM_PROMPT_TEMPLATE,
+    TABLE_DESC_USER_PROMPT_TEMPLATE,
 )
+from semapact.tools.llm_client import BaseLLMProvider, OpenAILLMProvider
 
 
 class ContractEnricher:

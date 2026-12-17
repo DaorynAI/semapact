@@ -6,8 +6,8 @@ from open_data_contract_standard.model import (
     SchemaProperty,
 )
 
-from semapact.core.loader import ContractLoader
 from semapact.change_context import ChangeContext
+from semapact.core.loader import ContractLoader
 from semapact.governance import (
     GovernanceOperation,
     enforce_governance_gate,

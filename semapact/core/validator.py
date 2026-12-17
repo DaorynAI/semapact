@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Iterable
 from pathlib import Path
+from typing import Any, Iterable
 
 from open_data_contract_standard.model import (
     DataQuality,

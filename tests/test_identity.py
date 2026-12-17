@@ -1,5 +1,6 @@
 import pytest
 from open_data_contract_standard.model import SchemaObject, SchemaProperty
+
 from semapact.exceptions import ValidationError
 from semapact.lifecycle.identity import (
     build_property_index,

@@ -6,9 +6,9 @@ from open_data_contract_standard.model import (
     SchemaProperty,
 )
 
-from semapact.contractops import VersionAuthorityConfig, resolve_release_version
 from semapact.application.services.governance import GovernanceService
 from semapact.application.services.release_planning import ReleasePlanningService
+from semapact.contractops import VersionAuthorityConfig, resolve_release_version
 
 
 class CountingGovernanceService:

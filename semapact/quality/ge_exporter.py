@@ -69,7 +69,7 @@ class GreatExpectationsExporter:
     ) -> Any:
         model = contract_to_model(contract)
         if not hasattr(model, "schema_"):
-            setattr(model, "schema_", getattr(model, "schema", None))
+            model.schema_ = getattr(model, "schema", None)
         return generate_expectation_suite(
             model, schema_name=schema_name, suite_name=suite_name, engine=engine
         )
@@ -322,10 +322,10 @@ def _load_ge_suite_classes() -> tuple[Any, Any]:
             return ExpectationSuite, ExpectationConfiguration
         except ImportError as second_exc:
             try:
+                from great_expectations.core.expectation_suite import ExpectationSuite
                 from great_expectations.expectations.expectation_configuration import (
                     ExpectationConfiguration,
                 )
-                from great_expectations.core.expectation_suite import ExpectationSuite
 
                 return ExpectationSuite, ExpectationConfiguration
             except ImportError as third_exc:

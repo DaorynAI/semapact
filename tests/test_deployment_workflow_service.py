@@ -11,7 +11,10 @@ from open_data_contract_standard.model import (
 from pydantic import ValidationError as PydanticValidationError
 
 from semapact.application.services.deployment_workflow import DeploymentWorkflowService
-from semapact.application.services.release_workflow import ReleaseFinalizer, ReleaseWorkflowService
+from semapact.application.services.release_workflow import (
+    ReleaseFinalizer,
+    ReleaseWorkflowService,
+)
 from semapact.deployment import (
     DeploymentAdapter,
     DeploymentPreview,

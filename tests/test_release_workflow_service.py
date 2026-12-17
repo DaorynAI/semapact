@@ -10,12 +10,15 @@ from open_data_contract_standard.model import (
 )
 from pydantic import ValidationError as PydanticValidationError
 
-from semapact.approval import build_approval_record
 from semapact.application.models.release import ReleaseBundle
 from semapact.application.services.release_approval import ReleaseApprovalResolver
-from semapact.application.services.release_workflow import ReleaseFinalizer, ReleaseWorkflowService
-from semapact.exceptions import ContractOpsAuthorizationError
+from semapact.application.services.release_workflow import (
+    ReleaseFinalizer,
+    ReleaseWorkflowService,
+)
+from semapact.approval import build_approval_record
 from semapact.contractops import ReviewEvidenceAction
+from semapact.exceptions import ContractOpsAuthorizationError
 from semapact.governance import DecisionResult, GovernanceOperation
 from semapact.platforms.git import GitWorkingTreeHistoryRepository
 

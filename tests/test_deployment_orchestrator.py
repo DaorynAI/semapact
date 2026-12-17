@@ -3,7 +3,6 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 import pytest
-
 from open_data_contract_standard.model import SchemaObject, SchemaProperty
 
 from semapact.deployment.compilers import TransitionCompiler
@@ -26,7 +25,6 @@ from semapact.deployment.schema_transitions import (
 )
 from semapact.observation.fingerprint import with_observed_state_fingerprint
 from semapact.observation.models import (
-    ObservedAsset,
     ObservedAssetIdentity,
     ObservedPlatformState,
 )

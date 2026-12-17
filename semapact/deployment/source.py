@@ -11,7 +11,6 @@ from pydantic import BaseModel, ConfigDict, field_validator, model_validator
 from semapact.contractops import ContractRelease
 from semapact.utils.deterministic import canonical_compact_json, deterministic_uuid5
 
-
 SEMAPACT_DEPLOYMENT_SOURCE_NAMESPACE = uuid.UUID(
     "598e0c13-d9af-4cf9-a8a7-9fc7628e17c1"
 )

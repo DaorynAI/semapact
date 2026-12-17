@@ -8,8 +8,7 @@ from __future__ import annotations
 
 from enum import Enum
 
-from pydantic import BaseModel, ConfigDict, field_validator, model_validator
-
+from pydantic import BaseModel, ConfigDict, field_validator
 
 
 class HistoryModel(BaseModel):

@@ -9,7 +9,6 @@ from pydantic import BaseModel, ConfigDict, field_validator
 from semapact.deployment.models import NativeOperation
 
 
-
 class DeploymentExecutionConfig(BaseModel):
     """Typed provider execution configuration passed through composition."""
 

@@ -2,6 +2,7 @@ import argparse
 import json
 from pathlib import Path
 
+
 def run_export(args: argparse.Namespace) -> str:
     from datacontract.data_contract import DataContract
 

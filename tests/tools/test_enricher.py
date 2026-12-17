@@ -1,7 +1,9 @@
-from unittest.mock import MagicMock
 from pathlib import Path
-from semapact.tools.enricher import ContractEnricher
+from unittest.mock import MagicMock
+
 from open_data_contract_standard.model import OpenDataContractStandard
+
+from semapact.tools.enricher import ContractEnricher
 
 
 def test_contract_enricher(mocker, tmp_path):

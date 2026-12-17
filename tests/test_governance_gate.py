@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from datetime import date
 from pathlib import Path
 
 import pytest
@@ -22,8 +21,6 @@ from semapact.governance import (
     enforce_governance_gate,
     evaluate_governance_gate,
 )
-
-
 
 
 def _make_decision(result: DecisionResult) -> GovernanceDecision:

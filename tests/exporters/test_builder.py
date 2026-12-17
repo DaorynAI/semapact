@@ -1,7 +1,9 @@
-import pytest
 from pathlib import Path
-from semapact.exporters.builder import InMemoryGraphBuilder
+
+import pytest
 from open_data_contract_standard.model import OpenDataContractStandard
+
+from semapact.exporters.builder import InMemoryGraphBuilder
 
 
 @pytest.fixture
@@ -11,6 +13,7 @@ def sample_graph_yaml_path() -> Path:
 
 def test_in_memory_graph_builder(sample_graph_yaml_path):
     import networkx as nx
+
     from semapact.utils.schema_utils import contract_to_model
 
     contract: OpenDataContractStandard = contract_to_model(sample_graph_yaml_path)

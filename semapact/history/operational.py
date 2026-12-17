@@ -16,7 +16,6 @@ from pydantic import BaseModel, ConfigDict, field_validator, model_validator
 from semapact.reconciliation import RuntimeDriftStatus
 from semapact.utils.deterministic import deterministic_uuid5
 
-
 SEMAPACT_OPERATIONAL_DEPLOYMENT_NAMESPACE = uuid.UUID(
     "9c0c69eb-6294-48d3-93b7-0959a122168e"
 )

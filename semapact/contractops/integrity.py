@@ -30,7 +30,6 @@ from semapact.lifecycle.changes import GovernanceChange, governance_change_sort_
 from semapact.utils.deterministic import canonical_compact_json, deterministic_uuid5
 from semapact.versioning import ActualVersionBump, RequiredBump
 
-
 SEMAPACT_CHANGESET_NAMESPACE = uuid.UUID("3ea0f6d8-28ca-4bb4-94f5-ea1f0f48cb84")
 SEMAPACT_RELEASE_PLAN_NAMESPACE = uuid.UUID("7d2ad1de-c196-4f12-b1af-fdf79105eb04")
 SEMAPACT_VERSION_RESOLUTION_NAMESPACE = uuid.UUID(

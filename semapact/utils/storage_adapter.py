@@ -1,8 +1,7 @@
-import os
 import abc
-from pathlib import Path
-from typing import Any, List, Optional
 import logging
+from pathlib import Path
+from typing import Any, List
 
 LOGGER = logging.getLogger(__name__)
 
@@ -26,8 +25,8 @@ class CloudStorageAdapter(abc.ABC):
 class LocalStorageAdapter(CloudStorageAdapter):
     def discover_delta_tables(self, source_uri: str, credential: Any = None) -> List[str]:
         if source_uri.startswith("file://"):
-            import urllib.request
             import urllib.parse
+            import urllib.request
             parsed = urllib.parse.urlparse(source_uri)
             source_uri = urllib.request.url2pathname(parsed.path)
 
@@ -56,7 +55,10 @@ class LocalStorageAdapter(CloudStorageAdapter):
 
 class AzureADLSAdapter(CloudStorageAdapter):
     def discover_delta_tables(self, source_uri: str, credential: Any = None) -> List[str]:
-        from semapact.core.loader import _create_adls2_filesystem_client, _parse_adls2_path
+        from semapact.core.loader import (
+            _create_adls2_filesystem_client,
+            _parse_adls2_path,
+        )
         
         parsed = _parse_adls2_path(source_uri)
         relative_root = parsed["relative_path"] or ""
@@ -100,7 +102,7 @@ class AzureADLSAdapter(CloudStorageAdapter):
 class S3Adapter(CloudStorageAdapter):
     def discover_delta_tables(self, source_uri: str, credential: Any = None) -> List[str]:
         try:
-            import boto3
+            import boto3  # noqa: F401
             import s3fs
         except ImportError as exc:
             raise RuntimeError(

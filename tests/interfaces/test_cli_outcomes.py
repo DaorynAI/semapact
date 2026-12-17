@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import pytest
 
-
-from semapact.versioning import RequiredBump
 from semapact.exceptions import (
     GovernanceBlockedError,
     GovernanceReviewRequiredError,
@@ -32,6 +30,7 @@ from semapact.interfaces.outcomes import (
     outcome_from_reconciliation_status,
 )
 from semapact.reconciliation import RuntimeDriftStatus
+from semapact.versioning import RequiredBump
 
 
 def _make_dummy_decision(

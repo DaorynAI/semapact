@@ -1,8 +1,7 @@
-import yaml
-
 import re
 
 import pytest
+import yaml
 
 from semapact.exporters.sql_exporter import export_contract_to_spark_sql
 

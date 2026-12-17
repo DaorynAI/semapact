@@ -7,7 +7,6 @@ pull requests; normal GitOps tooling can version the deterministic files it writ
 from __future__ import annotations
 
 import hashlib
-import json
 import os
 import re
 import secrets
@@ -16,7 +15,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Generic, TypeVar
 
-from pydantic import BaseModel, ValidationError as PydanticValidationError
+from pydantic import BaseModel
+from pydantic import ValidationError as PydanticValidationError
 
 from semapact.approval.integrity import validate_approval_record_identity
 from semapact.approval.models import ApprovalRecord
@@ -42,7 +42,6 @@ from semapact.revision.integrity import (
 )
 from semapact.revision.models import ContractRevision, ContractRevisionSource
 from semapact.utils.deterministic import canonical_compact_json
-
 
 T = TypeVar("T", bound=BaseModel)
 _SAFE_ARTIFACT_ID = re.compile(r"^[A-Za-z0-9._-]+$")

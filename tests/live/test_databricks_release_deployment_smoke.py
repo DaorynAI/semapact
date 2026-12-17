@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
 import os
 import re
+from datetime import datetime, timezone
 
 import pytest
 from open_data_contract_standard.model import (
@@ -29,7 +29,6 @@ from semapact.platforms.databricks.deployment import (
 from semapact.platforms.runtime_registry import create_deployment_adapter
 from semapact.reconciliation import RuntimeDriftStatus
 from semapact.schema import validate_simple_sql_identifier
-
 
 pytestmark = [
     pytest.mark.live_databricks,

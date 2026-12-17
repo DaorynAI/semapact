@@ -6,13 +6,13 @@ import pyarrow as pa
 from deltalake import write_deltalake
 from open_data_contract_standard.model import CustomProperty, SchemaProperty
 
+from semapact.application.services.governance import GovernanceService
 from semapact.governance.models import DecisionResult
 from semapact.importers.delta_importer import (
     DeltaTableImporter,
     _extract_delta_relationships,
 )
 from semapact.interfaces.commands.utils import _split_discovered_delta_tables
-from semapact.application.services.governance import GovernanceService
 from semapact.utils.storage_adapter import LocalStorageAdapter
 
 

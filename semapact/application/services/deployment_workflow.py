@@ -114,7 +114,8 @@ class DeploymentWorkflowService:
 
         release_record = None
         if bundle.is_release:
-            assert bundle.contract_release is not None
+            if bundle.contract_release is None:
+                raise RuntimeError("Release DeploymentBundle is missing contract_release")
             validate_contract_release_deployment_context(
                 bundle.deployment_plan,
                 bundle.deployment_source,
@@ -122,7 +123,8 @@ class DeploymentWorkflowService:
             )
             release_record = bundle.contract_release
         else:
-            assert bundle.decision is not None
+            if bundle.decision is None:
+                raise RuntimeError("Candidate DeploymentBundle is missing decision")
             validate_candidate_deployment_context(
                 bundle.deployment_plan,
                 bundle.deployment_source,
@@ -180,9 +182,8 @@ class DeploymentWorkflowService:
             )
             raise
 
-        assert fresh_preview is not None
-        assert reconciliation is not None
-        assert status is not None
+        if fresh_preview is None or reconciliation is None or status is None:
+            raise RuntimeError("Deployment execution completed without preview, reconciliation, or status")
         result = DeploymentExecutionResult(
             bundle_digest=bundle.bundle_digest,
             deployment_plan_id=bundle.deployment_plan.deployment_plan_id,

@@ -1,5 +1,5 @@
-import re
 import logging
+import re
 from copy import deepcopy
 from dataclasses import dataclass, field
 from typing import Any, Iterable
@@ -11,6 +11,7 @@ from open_data_contract_standard.model import (
     SchemaObject,
     SchemaProperty,
 )
+
 from semapact.change_context import ChangeContext
 from semapact.exceptions import MergeConflictError
 from semapact.lifecycle.identity import (
@@ -31,7 +32,6 @@ from semapact.lifecycle.status import (
     resolve_property_lifecycle,
     resolve_schema_lifecycle,
 )
-
 
 LOGGER = logging.getLogger(__name__)
 

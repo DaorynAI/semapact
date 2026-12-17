@@ -7,17 +7,17 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlparse
 
-from deltalake import DeltaTable
+import sqlglot
 from datacontract.imports.importer import Importer
+from deltalake import DeltaTable
 from open_data_contract_standard.model import (
     CustomProperty,
     Description,
     OpenDataContractStandard,
+    Relationship,
     SchemaObject,
     SchemaProperty,
-    Relationship,
 )
-import sqlglot
 from sqlglot import expressions as exp
 
 
@@ -76,7 +76,6 @@ def _build_imported_contract(
         table = DeltaTable(table_uri, storage_options=normalized_options)
         table_name = _derive_dataset_name(table_uri)
         table_id = _to_contract_id(table_name)
-        delta_version = str(table.version())
         metadata = table.metadata()
         description = _extract_table_description(metadata)
         partition_positions = _extract_partition_positions(metadata)
@@ -188,7 +187,7 @@ def _derive_contract_name(table_uris: List[str]) -> str:
         return _derive_dataset_name(table_uris[0])
 
     prefix: List[str] = []
-    for items in zip(*segments):
+    for items in zip(*segments, strict=False):
         if all(item == items[0] for item in items):
             prefix.append(items[0])
         else:

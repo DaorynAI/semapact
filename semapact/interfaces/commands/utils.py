@@ -9,10 +9,10 @@ def _resolve_adls_oauth_token_from_config() -> str | None:
 
     try:
         from azure.identity import (
-            ManagedIdentityCredential, 
-            AzureCliCredential, 
+            AzureCliCredential,
             DefaultAzureCredential,
-            EnvironmentCredential
+            EnvironmentCredential,
+            ManagedIdentityCredential,
         )
     except ImportError as exc:
         from semapact.exceptions import LifecycleError
@@ -54,8 +54,8 @@ def _split_discovered_delta_tables(
 
 
 def _build_git_config(args: argparse.Namespace):
-    from semapact.devops.pr_creator import AzureDevOpsConfig, GitHubConfig
     from semapact.core.config import config_manager
+    from semapact.devops.pr_creator import AzureDevOpsConfig, GitHubConfig
 
     provider = getattr(args, "git_provider", None) or config_manager.get("git.provider", "SEMAPACT_GIT_PROVIDER", "azure")
     if provider == "github":

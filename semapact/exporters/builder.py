@@ -1,4 +1,5 @@
-from typing import List, Any
+from typing import Any, List
+
 from open_data_contract_standard.model import OpenDataContractStandard, Relationship
 
 

@@ -5,7 +5,6 @@ from __future__ import annotations
 import re
 
 from semapact.contractops.integrity import (
-    SEMAPACT_VERSION_RESOLUTION_NAMESPACE,
     compute_version_resolution_id,
 )
 from semapact.contractops.models import (
@@ -24,8 +23,7 @@ from semapact.versioning import (
     version_bump_satisfies,
 )
 
-
-_VERSION_TOKEN = "{version}"
+_VERSION_TOKEN = "{version}"  # noqa: S105
 
 
 def resolve_release_version(

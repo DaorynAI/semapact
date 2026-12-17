@@ -1,7 +1,7 @@
-import pytest
-import sys
 import builtins
+import sys
 
+import pytest
 
 import semapact.quality.validation as scb
 

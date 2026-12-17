@@ -10,7 +10,6 @@ from semapact.lifecycle.policy import evaluate_merge_policy
 from semapact.lifecycle.status import LifecycleStatus
 
 
-
 def test_policy_skips_breaking_checks_for_non_active_contract(sample_odcs_model):
     base = sample_odcs_model.model_copy(deep=True)
     base.status = "draft"

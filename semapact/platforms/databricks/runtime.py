@@ -6,7 +6,11 @@ from datetime import datetime, timezone
 from typing import Any, Sequence
 
 from semapact.observation.fingerprint import with_observed_state_fingerprint
-from semapact.observation.models import ObservedAsset, ObservedAssetIdentity, ObservedPlatformState
+from semapact.observation.models import (
+    ObservedAsset,
+    ObservedAssetIdentity,
+    ObservedPlatformState,
+)
 from semapact.observation.providers import RuntimeAssetBinding, RuntimeAssetSpec
 from semapact.platforms.databricks.observation import (
     databricks_evidence_availability,

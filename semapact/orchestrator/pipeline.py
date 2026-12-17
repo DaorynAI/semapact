@@ -21,11 +21,13 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Sequence
 
+from datacontract.data_contract import DataContract
 from open_data_contract_standard.model import OpenDataContractStandard
 
-from datacontract.data_contract import DataContract
-
 from semapact.change_context import ChangeContext
+from semapact.core.loader import ContractLoader, RuntimeContext
+from semapact.core.validator import ContractValidator, ValidationReport
+from semapact.devops.audit import AuditMetadata
 from semapact.governance import (
     GovernanceDecision,
     GovernanceOperation,
@@ -33,10 +35,11 @@ from semapact.governance import (
     evaluate_governance_decision,
 )
 from semapact.importers.unity_importer import import_unity_contract
-from semapact.core.loader import ContractLoader, RuntimeContext
-from semapact.core.validator import ContractValidator, ValidationReport
-from semapact.devops.audit import AuditMetadata
-from semapact.lifecycle.merge_engine import ContractMergeEngine, MergeConflict, MergeResult
+from semapact.lifecycle.merge_engine import (
+    ContractMergeEngine,
+    MergeConflict,
+    MergeResult,
+)
 from semapact.lifecycle.policy import PolicyEvaluation, evaluate_merge_policy
 from semapact.quality.ge_exporter import GreatExpectationsExporter
 from semapact.utils.schema_utils import contract_to_dict

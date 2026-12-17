@@ -1,6 +1,15 @@
-from unittest.mock import patch, MagicMock
-from semapact.devops.pr_creator import _get_git_config, _set_git_config, GitHubConfig, GitHubProvider, AzureDevOpsConfig, AzureDevOpsProvider
 import os
+from unittest.mock import MagicMock, patch
+
+from semapact.devops.pr_creator import (
+    AzureDevOpsConfig,
+    AzureDevOpsProvider,
+    GitHubConfig,
+    GitHubProvider,
+    _get_git_config,
+    _set_git_config,
+)
+
 
 @patch("semapact.devops.pr_creator.subprocess.run")
 def test_get_git_config_success(mock_run):

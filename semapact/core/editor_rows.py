@@ -86,8 +86,11 @@ def optional_int(value: Any) -> int | None:
 
         if pd.isna(value):
             return None
-    except Exception:
-        pass
+    except ImportError:
+        if isinstance(value, float) and value != value:  # noqa: PLR0124
+            return None
+    except (TypeError, ValueError):
+        return None
     try:
         return int(value)
     except (TypeError, ValueError):

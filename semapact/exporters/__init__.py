@@ -1,11 +1,12 @@
 """Deployment/export adapters for SemaPact artifacts."""
 
 from datacontract.export.exporter_factory import exporter_factory
+
+from semapact.exporters.graph_exporter import GraphExporter
 from semapact.exporters.sql_exporter import (
     SparkSqlContractExporter,
     export_contract_to_spark_sql,
 )
-from semapact.exporters.graph_exporter import GraphExporter
 
 exporter_factory.register_exporter("graph", GraphExporter)
 

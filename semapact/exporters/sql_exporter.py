@@ -24,8 +24,8 @@ Precedence rule:
 from __future__ import annotations
 
 import logging
-from pathlib import Path
 import re
+from pathlib import Path
 from typing import Any, Dict, Optional, Union
 
 from datacontract.export.exporter import ExportFormat
@@ -38,6 +38,7 @@ from open_data_contract_standard.model import (
     SchemaProperty,
     Server,
 )
+
 from semapact.utils.schema_utils import contract_to_model
 
 ContractInput = Union[OpenDataContractStandard, Dict[str, Any], str, Path]

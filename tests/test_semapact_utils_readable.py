@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-
 import pytest
 
 import semapact.core.loader as contract_loader

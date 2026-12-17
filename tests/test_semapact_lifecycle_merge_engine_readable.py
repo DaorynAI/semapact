@@ -15,7 +15,6 @@ import semapact.lifecycle.merge_engine as merge_engine
 from semapact.change_context import ChangeContext
 from semapact.lifecycle.merge_engine import ContractMergeEngine
 
-
 TEST_CONTEXT = ChangeContext(effective_date=date(2026, 1, 1))
 
 

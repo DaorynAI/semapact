@@ -12,7 +12,10 @@ from semapact.application.models.evolution import (
     ProposalEvolution,
     ReleaseEvolution,
 )
-from semapact.application.models.governance import GovernanceAnalysis, GovernanceProposal
+from semapact.application.models.governance import (
+    GovernanceAnalysis,
+    GovernanceProposal,
+)
 from semapact.application.models.history_integrity import HistoryIntegrityReport
 from semapact.application.models.readiness import (
     ReadinessCheck,

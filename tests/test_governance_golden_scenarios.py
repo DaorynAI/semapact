@@ -9,13 +9,12 @@ from __future__ import annotations
 
 import hashlib
 from dataclasses import dataclass
-from datetime import date
 from pathlib import Path
+
 import pytest
 import yaml
-
 from open_data_contract_standard.model import OpenDataContractStandard
-from semapact.versioning import RequiredBump
+
 from semapact.governance import (
     DecisionResult,
     evaluate_governance_decision,
@@ -24,6 +23,7 @@ from semapact.governance import (
 )
 from semapact.governance_codes import GovernanceReasonCode
 from semapact.lifecycle.merge_engine import MergeConflict
+from semapact.versioning import RequiredBump
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures" / "governance_scenarios"
 

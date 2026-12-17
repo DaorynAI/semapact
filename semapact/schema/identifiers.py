@@ -6,7 +6,6 @@ import re
 
 from semapact.exceptions import ValidationError
 
-
 _SIMPLE_SQL_IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_$]*$")
 
 

@@ -20,10 +20,9 @@ from open_data_contract_standard.model import (
 )
 
 import semapact.governance.evaluator as evaluator_module
+from semapact.application.services.governance import GovernanceService
 from semapact.change_context import ChangeContext
 from semapact.governance.evaluator import evaluate_governance_decision
-from semapact.application.services.governance import GovernanceService
-
 
 TEST_CONTEXT = ChangeContext(effective_date=date(2026, 1, 1))
 

@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 import hashlib
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from semapact.governance import DecisionResult, GovernanceDecision, evaluate_governance_decision
+from semapact.governance import (
+    DecisionResult,
+    GovernanceDecision,
+    evaluate_governance_decision,
+)
 from semapact.utils.schema_utils import contract_to_model
 from semapact.utils.yaml_utils import list_yaml_documents, load_yaml
 from semapact.versioning import RequiredBump, suggest_release_version
@@ -46,7 +50,8 @@ def classify_contracts_in_repo(
         candidate_path = candidate_index.get(relative_path)
 
         if base_path is None:
-            assert candidate_path is not None
+            if candidate_path is None:
+                raise RuntimeError(f"Missing candidate contract path for {relative_path}")
             candidate = contract_to_model(load_yaml(candidate_path))
             results.append(
                 RepositoryContractChange(

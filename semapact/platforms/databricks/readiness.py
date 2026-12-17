@@ -10,7 +10,6 @@ from semapact.platforms.databricks.configuration import (
     create_configured_databricks_workspace_client,
 )
 
-
 _TERMINAL_STATES = {"SUCCEEDED", "FAILED", "CANCELED", "CLOSED"}
 
 

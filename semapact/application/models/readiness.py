@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, computed_field, field_validator
 class ReadinessStatus(str, Enum):
     """Stable status vocabulary for one readiness check."""
 
-    PASS = "PASS"
+    PASS = "PASS"  # noqa: S105
     FAIL = "FAIL"
     WARN = "WARN"
     SKIP = "SKIP"

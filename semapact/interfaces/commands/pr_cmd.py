@@ -1,6 +1,8 @@
 import argparse
 from typing import Any
+
 from semapact.interfaces.commands.utils import _build_git_config, _get_repo_path
+
 
 def run_create_pr(args: argparse.Namespace) -> dict[str, Any]:
     from semapact.devops.pr_creator import PullRequestCreator

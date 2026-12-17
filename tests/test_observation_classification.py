@@ -6,7 +6,6 @@ from datetime import datetime, timezone
 import pytest
 from pydantic import ValidationError
 
-from semapact.observation import canonical, classification, evidence, fingerprint, models, providers
 from semapact.observation import (
     ObservedAsset,
     ObservedAssetIdentity,
@@ -22,7 +21,13 @@ from semapact.observation import (
     ObservedRelationship,
     ObservedRelationshipKind,
     ObservedTag,
+    canonical,
+    classification,
     classify_observed_evidence,
+    evidence,
+    fingerprint,
+    models,
+    providers,
     summarize_observed_evidence,
 )
 

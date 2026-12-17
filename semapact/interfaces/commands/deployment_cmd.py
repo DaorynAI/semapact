@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import argparse
-from dataclasses import dataclass
 import json
-from pathlib import Path
 import sys
+from dataclasses import dataclass
+from pathlib import Path
 from typing import TypeVar
 
 from pydantic import BaseModel
@@ -20,7 +20,6 @@ from semapact.interfaces.outcomes import (
     outcome_from_gate_result,
     outcome_from_reconciliation_status,
 )
-
 
 _ModelT = TypeVar("_ModelT", bound=BaseModel)
 
@@ -40,8 +39,8 @@ def run_deployment_assess(args: argparse.Namespace) -> DeploymentCommandResult:
     from semapact.application.services.deployment_workflow import (
         DeploymentWorkflowService,
     )
-    from semapact.core.loader import ContractLoader
     from semapact.contractops import ContractRelease
+    from semapact.core.loader import ContractLoader
     from semapact.governance import GovernanceOperation, evaluate_governance_gate
     from semapact.platforms.git import GitWorkingTreeHistoryRepository
     from semapact.platforms.runtime_registry import (
@@ -116,7 +115,8 @@ def run_deployment_assess(args: argparse.Namespace) -> DeploymentCommandResult:
             target=target,
             adapter=adapter,
         )
-        assert bundle.decision is not None
+        if bundle.decision is None:
+            raise RuntimeError("Candidate DeploymentBundle is missing governance decision")
         gate = evaluate_governance_gate(
             bundle.decision,
             GovernanceOperation.PROPOSE,
@@ -310,12 +310,14 @@ def _bundle_text(
         "Execution authority: none (CI/read-only bundle)",
     ]
     if bundle.is_release:
-        assert bundle.contract_release is not None
+        if bundle.contract_release is None:
+            raise RuntimeError("Release DeploymentBundle is missing contract_release")
         lines.append(
             f"Contract release: {bundle.contract_release.contract_release_id}"
         )
     else:
-        assert bundle.decision is not None
+        if bundle.decision is None:
+            raise RuntimeError("Candidate DeploymentBundle is missing governance decision")
         lines.append(f"Governance: {bundle.decision.decision.value}")
     lines.append("Review operations:")
     for operation in preview.operations:

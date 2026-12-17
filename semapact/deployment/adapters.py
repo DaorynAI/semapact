@@ -13,9 +13,6 @@ from semapact.deployment.models import (
 from semapact.reconciliation import ReconciliationResult
 
 
-
-
-
 @dataclass(frozen=True)
 class RuntimeReleaseMetadata:
     """Release provenance projected into a runtime provider after convergence."""

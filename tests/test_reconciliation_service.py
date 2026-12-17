@@ -3,8 +3,13 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Sequence, cast
 
-from open_data_contract_standard.model import OpenDataContractStandard, SchemaObject, Server
+from open_data_contract_standard.model import (
+    OpenDataContractStandard,
+    SchemaObject,
+    Server,
+)
 
+from semapact.application.services.reconciliation import ReconciliationService
 from semapact.core.loader import ContractLoader
 from semapact.observation import (
     ObservedAsset,
@@ -16,7 +21,6 @@ from semapact.observation import (
     with_observed_state_fingerprint,
 )
 from semapact.reconciliation import RuntimeDriftStatus
-from semapact.application.services.reconciliation import ReconciliationService
 
 
 class _Loader:
