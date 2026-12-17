@@ -38,9 +38,13 @@ def _discover_parquet_tables(raw_dir: Path) -> dict[str, Path]:
     return tables
 
 
+def _quote_ident(name: str) -> str:
+    return '"' + name.replace('"', '""') + '"'
+
+
 def _describe_parquet(con: Any, parquet_path: Path) -> list[tuple[str, str]]:
     escaped = str(parquet_path.resolve()).replace("'", "''")
-    rows = con.execute(f"DESCRIBE SELECT * FROM read_parquet('{escaped}')").fetchall()
+    rows = con.execute(f"DESCRIBE SELECT * FROM read_parquet('{escaped}')").fetchall()  # noqa: S608
     return [(str(r[0]), str(r[1])) for r in rows]
 
 
@@ -51,19 +55,20 @@ def _query_enum_counts(
     filter_sql: str | None = None,
 ) -> dict[str, int]:
     escaped = str(parquet_path.resolve()).replace("'", "''")
+    quoted_col = _quote_ident(column_name)
     where_clause = (
-        f'WHERE {filter_sql} AND "{column_name}" IS NOT NULL'
+        f"WHERE {filter_sql} AND {quoted_col} IS NOT NULL"
         if filter_sql
-        else f'WHERE "{column_name}" IS NOT NULL'
+        else f"WHERE {quoted_col} IS NOT NULL"
     )
     rows = con.execute(
         f"""
-        SELECT CAST("{column_name}" AS VARCHAR) AS val, COUNT(*) AS cnt
+        SELECT CAST({quoted_col} AS VARCHAR) AS val, COUNT(*) AS cnt
         FROM read_parquet('{escaped}')
         {where_clause}
         GROUP BY 1
         ORDER BY 1
-        """
+        """  # noqa: S608
     ).fetchall()
     return {str(r[0]): int(r[1]) for r in rows}
 
@@ -75,15 +80,16 @@ def _query_sign_stats(
     filter_sql: str | None = None,
 ) -> tuple[float | None, int]:
     escaped = str(parquet_path.resolve()).replace("'", "''")
+    quoted_col = _quote_ident(column_name)
     where_clause = f"WHERE {filter_sql}" if filter_sql else ""
     row = con.execute(
         f"""
         SELECT
-            MIN(CAST("{column_name}" AS DOUBLE)) AS min_val,
-            COALESCE(SUM(CASE WHEN CAST("{column_name}" AS DOUBLE) < 0 THEN 1 ELSE 0 END), 0) AS neg_rows
+            MIN(CAST({quoted_col} AS DOUBLE)) AS min_val,
+            COALESCE(SUM(CASE WHEN CAST({quoted_col} AS DOUBLE) < 0 THEN 1 ELSE 0 END), 0) AS neg_rows
         FROM read_parquet('{escaped}')
         {where_clause}
-        """
+        """  # noqa: S608
     ).fetchone()
     if row is None:
         return None, 0
@@ -99,7 +105,7 @@ def _query_key_multiplicity(
 ) -> tuple[int, int]:
     escaped = str(parquet_path.resolve()).replace("'", "''")
     where_clause = f"WHERE {filter_sql}" if filter_sql else ""
-    quoted_cols = ", ".join(f'"{c}"' for c in key_columns)
+    quoted_cols = ", ".join(_quote_ident(c) for c in key_columns)
     row = con.execute(
         f"""
         WITH base AS (
@@ -110,7 +116,7 @@ def _query_key_multiplicity(
         SELECT
             (SELECT COUNT(*) FROM base) AS total_rows,
             (SELECT COUNT(*) FROM (SELECT DISTINCT {quoted_cols} FROM base)) AS distinct_keys
-        """
+        """  # noqa: S608
     ).fetchone()
     if row is None:
         return 0, 0

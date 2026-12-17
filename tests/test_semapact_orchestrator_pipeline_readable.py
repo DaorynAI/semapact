@@ -4,20 +4,20 @@ import json
 from datetime import date
 from types import SimpleNamespace
 
-import pytest
 import pandas as pd
-
+import pytest
 from datacontract.data_contract import DataContract
+from deltalake import write_deltalake
 from open_data_contract_standard.model import OpenDataContractStandard, SchemaProperty
+
+from semapact.change_context import ChangeContext
 from semapact.core.validator import ValidationIssue, ValidationReport
 from semapact.devops.audit import AuditMetadata
+from semapact.exceptions import GovernanceBlockedError
+from semapact.governance import GovernanceGateResult
 from semapact.lifecycle.merge_engine import MergeConflict, MergeResult
 from semapact.lifecycle.policy import BreakingChange, PolicyEvaluation
-from semapact.exceptions import GovernanceBlockedError
-from semapact.change_context import ChangeContext
-from semapact.governance import GovernanceGateResult
 from semapact.orchestrator.pipeline import ContractPipeline
-from deltalake import write_deltalake
 
 TEST_CONTEXT = ChangeContext(effective_date=date(2026, 8, 13))
 

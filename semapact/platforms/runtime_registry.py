@@ -58,16 +58,16 @@ def resolve_runtime_location(
             "--server cannot be used because the contract defines no servers"
         )
 
-    platform = _clean(fallback_platform, casefold=True)
-    runtime_target = _clean(fallback_runtime_target)
-    if not platform or not runtime_target:
+    resolved_platform = _clean(fallback_platform, casefold=True)
+    resolved_target = _clean(fallback_runtime_target)
+    if not resolved_platform or not resolved_target:
         raise ValidationError(
             "Contract defines no servers; provide both --platform and --runtime"
         )
 
     return ResolvedRuntimeLocation(
-        platform=platform,
-        runtime_target=runtime_target,
+        platform=resolved_platform,
+        runtime_target=resolved_target,
         source="cli",
     )
 

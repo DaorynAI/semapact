@@ -10,14 +10,12 @@ from open_data_contract_standard.model import SchemaObject
 from pydantic import (
     BaseModel,
     ConfigDict,
-    Field,
     field_validator,
     model_validator,
 )
 
 from semapact.lifecycle.identity import normalize_identity_name
 from semapact.utils.deterministic import deterministic_uuid5
-
 
 SEMAPACT_DEPLOYMENT_PLAN_NAMESPACE = uuid.UUID(
     "d59eaa31-997a-478d-9978-4659beee673d"

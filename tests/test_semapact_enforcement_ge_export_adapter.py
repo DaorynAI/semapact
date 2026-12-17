@@ -1,5 +1,7 @@
-import pytest
 import sys
+
+import pytest
+
 import semapact.quality.ge_exporter as ge_adapter
 from semapact.utils.schema_utils import contract_to_model
 

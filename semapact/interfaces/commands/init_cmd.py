@@ -1,7 +1,9 @@
 import argparse
 import os
-import yaml
 from pathlib import Path
+
+import yaml
+
 
 def run_init(args: argparse.Namespace) -> None:
     config_path = Path.cwd() / ".semapact.yaml"

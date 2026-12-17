@@ -5,6 +5,12 @@ from semapact.history.models import (
     HistoryIntegrityIssueCode,
     HistoryStorageIntegrityIssue,
 )
+from semapact.history.operational import (
+    OperationalDeploymentEvent,
+    OperationalHistorySink,
+    build_operational_deployment_event,
+)
+from semapact.history.operational_registry import create_operational_history_sink
 from semapact.history.repository import (
     ApprovalHistoryRepository,
     ChangeSetDecisionLinkHistoryRepository,
@@ -37,22 +43,9 @@ __all__ = [
     "HistoryNotFoundError",
     "HistoryRepositoryError",
     "HistoryStorageIntegrityIssue",
+    "OperationalDeploymentEvent",
+    "OperationalHistorySink",
     "ReleasePlanHistoryRepository",
+    "build_operational_deployment_event",
+    "create_operational_history_sink",
 ]
-
-
-from semapact.history.operational import (
-    OperationalDeploymentEvent,
-    OperationalHistorySink,
-    build_operational_deployment_event,
-)
-from semapact.history.operational_registry import create_operational_history_sink
-
-__all__.extend(
-    [
-        "OperationalDeploymentEvent",
-        "OperationalHistorySink",
-        "build_operational_deployment_event",
-        "create_operational_history_sink",
-    ]
-)

@@ -63,12 +63,11 @@ def canonical_constraint_payload(constraint: ObservedConstraint) -> dict[str, ob
 
 
 def canonical_constraint_key(constraint: ObservedConstraint) -> tuple[object, ...]:
-    payload = canonical_constraint_payload(constraint)
     return (
-        payload["kind"],
-        tuple(payload["properties"]),
-        payload["name"] or "",
-        payload["provenance"] or "",
+        constraint.kind.value,
+        tuple(item.casefold() for item in constraint.properties),
+        normalize_optional_text(constraint.name) or "",
+        normalize_optional_text(constraint.provenance) or "",
     )
 
 
@@ -96,18 +95,21 @@ def canonical_relationship_payload(
 def canonical_relationship_key(
     relationship: ObservedRelationship,
 ) -> tuple[object, ...]:
-    payload = canonical_relationship_payload(relationship)
-    target_asset = payload["target_asset"]
+    target_asset = relationship.target_asset
     return (
-        payload["kind"],
-        tuple(payload["source_asset"]),
-        tuple(payload["source_properties"]),
-        tuple(target_asset) if isinstance(target_asset, list) else (),
-        tuple(payload["target_properties"]),
-        payload["target_reference"] or "",
-        payload["direction"],
-        payload["name"] or "",
-        payload["provenance"] or "",
+        relationship.kind.value,
+        tuple(relationship.source_asset.canonical_key),
+        tuple(item.casefold() for item in relationship.source_properties),
+        tuple(target_asset.canonical_key) if target_asset is not None else (),
+        tuple(item.casefold() for item in relationship.target_properties),
+        (
+            ""
+            if target_asset is not None
+            else (normalize_optional_text(relationship.target_reference) or "")
+        ),
+        relationship.direction.value,
+        normalize_optional_text(relationship.name) or "",
+        normalize_optional_text(relationship.provenance) or "",
     )
 
 

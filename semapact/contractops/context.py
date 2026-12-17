@@ -64,6 +64,7 @@ def validate_release_context(
         )
 
     publish_gate = evaluate_governance_gate(decision, GovernanceOperation.PUBLISH)
+    expected_preconditions: tuple[ReleasePrecondition, ...]
     if publish_gate.reason == "review_required":
         expected_preconditions = (ReleasePrecondition.REVIEW_AUTHORIZATION_REQUIRED,)
     else:

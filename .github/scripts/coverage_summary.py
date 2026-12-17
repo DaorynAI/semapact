@@ -16,7 +16,7 @@ def _top_level_module(package_name: str) -> str:
 
 
 def build_summary(xml_path: Path) -> str:
-    root = ET.parse(xml_path).getroot()
+    root = ET.parse(xml_path).getroot()  # noqa: S314
     stats: dict[str, list[int]] = defaultdict(lambda: [0, 0])
 
     for package in root.findall(".//package"):

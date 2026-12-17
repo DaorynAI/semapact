@@ -7,7 +7,6 @@ import uuid
 from semapact.approval.models import ApprovalRecord
 from semapact.utils.deterministic import deterministic_uuid5
 
-
 SEMAPACT_APPROVAL_RECORD_NAMESPACE = uuid.UUID(
     "c0e1984e-8674-5705-bbfd-2784f6e90e6a"
 )

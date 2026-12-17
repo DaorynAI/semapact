@@ -1,6 +1,6 @@
 import argparse
-from urllib.parse import urlparse
 from typing import Any
+from urllib.parse import urlparse
 
 from semapact.application.services.governance import GovernanceService
 from semapact.governance import (

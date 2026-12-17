@@ -2,13 +2,13 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
 import os
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
-import logging
 import requests
 
 LOGGER = logging.getLogger(__name__)
@@ -17,7 +17,7 @@ LOGGER = logging.getLogger(__name__)
 def _get_git_config(repo_path: str | None, key: str) -> str | None:
     try:
         actual_repo_path = repo_path or str(Path.cwd())
-        result = subprocess.run(
+        result = subprocess.run(  # noqa: S603, S607
             ["git", "-C", actual_repo_path, "config", "--local", "--get", key],
             capture_output=True,
             text=True,
@@ -33,7 +33,7 @@ def _get_git_config(repo_path: str | None, key: str) -> str | None:
 def _set_git_config(repo_path: str | None, key: str, value: str) -> None:
     try:
         actual_repo_path = repo_path or str(Path.cwd())
-        subprocess.run(
+        subprocess.run(  # noqa: S603, S607
             ["git", "-C", actual_repo_path, "config", "--local", key, value], check=True
         )
     except Exception as e:

@@ -22,7 +22,6 @@ from semapact.observation import ObservedPlatformState, with_observed_state_fing
 from semapact.reconciliation import ReconciliationResult
 from semapact.utils.yaml_utils import dump_yaml
 
-
 SOURCE_REFERENCE = "https://workspace.example"
 
 

@@ -26,6 +26,7 @@ class OpenAILLMProvider(BaseLLMProvider):
         self, system_prompt: str, user_prompt: str, temperature: float = 0.0
     ) -> dict:
         import time
+
         from litellm import completion
 
         max_retries = 3

@@ -3,8 +3,8 @@ from __future__ import annotations
 import json
 import sys
 
-from open_data_contract_standard.model import OpenDataContractStandard, Server
 import pytest
+from open_data_contract_standard.model import OpenDataContractStandard, Server
 
 from semapact.application.models.readiness import (
     ReadinessCheck,
@@ -124,8 +124,8 @@ def test_doctor_uses_contract_runtime_and_returns_machine_readable_report(
     assert payload["runtime_target"] == "main.sales"
     assert captured["platform"] == "databricks"
     assert captured["runtime_target"] == "main.sales"
-    assert getattr(captured["contract_server"], "server") == "production"
-    assert getattr(captured["execution_config"], "warehouse_id") == "warehouse-123"
+    assert captured["contract_server"].server == "production"
+    assert captured["execution_config"].warehouse_id == "warehouse-123"
     assert any(
         check["check_id"] == "git.worktree"
         and check["status"] == "WARN"

@@ -6,14 +6,14 @@ from datetime import datetime
 
 from open_data_contract_standard.model import OpenDataContractStandard
 
-from semapact.approval import ApprovalRecord, build_approval_record
-from semapact.approval.evidence import project_review_authorization_evidence
 from semapact.application.models.release import (
     ReleaseBundle,
     build_contract_release,
     build_release_bundle,
 )
 from semapact.application.services.release_planning import ReleasePlanningService
+from semapact.approval import ApprovalRecord, build_approval_record
+from semapact.approval.evidence import project_review_authorization_evidence
 from semapact.contractops import (
     ContractRelease,
     ReviewEvidenceAction,

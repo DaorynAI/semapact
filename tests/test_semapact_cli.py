@@ -1,4 +1,5 @@
 from unittest.mock import patch
+
 from semapact.interfaces.cli import main
 
 
@@ -30,9 +31,11 @@ def test_export_ge_handles_missing_pyspark_gracefully(monkeypatch):
 
 
 def test_cli_export_sql_databricks_location(tmp_path):
-    import yaml
-    from semapact.interfaces.cli import main
     from unittest.mock import patch
+
+    import yaml
+
+    from semapact.interfaces.cli import main
 
     contract_data = {
         "apiVersion": "v3.1.0",
@@ -84,9 +87,11 @@ def test_cli_export_sql_databricks_location(tmp_path):
 
 
 def test_cli_export_sql_auto_databricks_location(tmp_path):
-    import yaml
-    from semapact.interfaces.cli import main
     from unittest.mock import patch
+
+    import yaml
+
+    from semapact.interfaces.cli import main
 
     contract_data = {
         "apiVersion": "v3.1.0",

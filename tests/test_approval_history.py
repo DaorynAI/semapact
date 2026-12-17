@@ -16,7 +16,6 @@ from semapact.governance import GovernanceOperation
 from semapact.history import ApprovalHistoryRepository, HistoryCorruptionError
 from semapact.platforms.git import GitWorkingTreeHistoryRepository
 
-
 CONTEXT = {
     "decision_id": "decision-1",
     "change_set_id": "change-set-1",

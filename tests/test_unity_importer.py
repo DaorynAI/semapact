@@ -11,6 +11,8 @@ from open_data_contract_standard.model import (
 )
 
 from semapact.importers.unity_importer import import_unity_contract
+
+
 @dataclass
 class _TableInfo:
     full_name: str

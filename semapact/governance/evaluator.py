@@ -5,7 +5,8 @@ from __future__ import annotations
 import hashlib
 import json
 import uuid
-from collections.abc import Mapping, Set as AbstractSet
+from collections.abc import Mapping
+from collections.abc import Set as AbstractSet
 from typing import Any, Sequence
 
 from open_data_contract_standard.model import OpenDataContractStandard
@@ -36,7 +37,6 @@ from semapact.lifecycle.merge_engine import MergeConflict
 from semapact.lifecycle.policy import PolicyEvaluation, evaluate_merge_policy
 from semapact.lifecycle.status import LifecycleStatus, resolve_contract_lifecycle
 from semapact.utils.schema_utils import contract_to_dict
-
 
 SEMAPACT_GOVERNANCE_NAMESPACE = uuid.UUID("a9b8c7d6-e5f4-4321-8765-43210fedcba9")
 

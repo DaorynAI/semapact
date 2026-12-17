@@ -1,8 +1,7 @@
 import pytest
-
-import semapact.core.loader as loader
 from open_data_contract_standard.model import OpenDataContractStandard
 
+import semapact.core.loader as loader
 
 CONTRACT_YAML = """
 apiVersion: v3.1.0

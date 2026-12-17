@@ -6,8 +6,8 @@ code adapter for SemaPact CLI and CI automation layers.
 
 from __future__ import annotations
 
-from enum import Enum, IntEnum
 import logging
+from enum import Enum, IntEnum
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:

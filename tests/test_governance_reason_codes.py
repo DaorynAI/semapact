@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from datetime import date
-
 from open_data_contract_standard.model import (
     OpenDataContractStandard,
     SchemaObject,
@@ -17,8 +15,6 @@ from semapact.governance import (
     evaluate_governance_decision,
 )
 from semapact.lifecycle.policy import evaluate_merge_policy
-
-
 
 ISSUE_78_PUBLIC_CODES = {
     GovernanceReasonCode.CONTRACT_ID_CHANGED,

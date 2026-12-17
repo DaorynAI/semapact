@@ -11,11 +11,11 @@ from semapact.contractops.execution_models import (
     ReleaseSnapshot,
 )
 from semapact.contractops.integrity import (
-    validate_contract_release_identity,
-    validate_release_snapshot_identity,
     validate_change_set_identity,
+    validate_contract_release_identity,
     validate_contractops_authorization_identity,
     validate_release_plan_identity,
+    validate_release_snapshot_identity,
     validate_version_resolution_identity,
 )
 from semapact.contractops.models import (

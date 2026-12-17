@@ -7,12 +7,12 @@ import sys
 # caused by test-level monkeypatching of sys.modules on Python 3.11/3.12.
 if sys.version_info < (3, 13):
     try:
-        import numpy
-        import scipy.stats
         import great_expectations
         import great_expectations.core.expectation_configuration
         import great_expectations.core.expectation_suite
-        import great_expectations.expectations.registry
+        import great_expectations.expectations.registry  # noqa: F401
+        import numpy  # noqa: F401
+        import scipy.stats  # noqa: F401
     except ImportError:
         pass
 

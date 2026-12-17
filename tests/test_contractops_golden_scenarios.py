@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import date, datetime, timezone
+from datetime import datetime, timezone
 
 import pytest
 from open_data_contract_standard.model import (
@@ -27,8 +27,6 @@ from semapact.deployment import (
 )
 from semapact.exceptions import ContractOpsAuthorizationError, GovernanceBlockedError
 from semapact.governance import DecisionResult, evaluate_governance_decision
-
-
 
 
 def _contract(

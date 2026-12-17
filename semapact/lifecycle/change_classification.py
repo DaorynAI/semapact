@@ -15,10 +15,13 @@ from semapact.lifecycle.changes import (
     GovernanceEntityType,
     analyze_governance_changes,
 )
-from semapact.lifecycle.policy import BreakingChange, PolicyEvaluation, evaluate_merge_policy
+from semapact.lifecycle.policy import (
+    BreakingChange,
+    PolicyEvaluation,
+    evaluate_merge_policy,
+)
 from semapact.utils.schema_utils import contract_to_model
 from semapact.versioning import RequiredBump
-
 
 LOGGER = logging.getLogger(__name__)
 

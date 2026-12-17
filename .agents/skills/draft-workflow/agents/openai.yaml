@@ -1,4 +1,0 @@
-interface:
-  display_name: "Draft Workflow"
-  short_description: "Define draft-safe SemaPact change workflows"
-  default_prompt: "Use $draft-workflow to implement or review SemaPact draft save, analyze, and future promotion flows."

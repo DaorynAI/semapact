@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import json
 from typing import Any, Literal
+
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, JsonValue
 
-from semapact.versioning import RequiredBump
 from semapact.governance.models import (
     DecisionResult,
     GovernanceDecision,
@@ -21,7 +21,7 @@ from semapact.lifecycle.changes import (
     GovernanceChangeType,
     GovernanceEntityType,
 )
-
+from semapact.versioning import RequiredBump
 
 # ==============================================================================
 # Public Protocol Vocabulary Literals

@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from semapact.approval import ApprovalRecord
 from semapact.application.models.release import ReleaseBundle
+from semapact.approval import ApprovalRecord
 from semapact.contractops import ReviewEvidenceAction
 from semapact.governance import GovernanceOperation
 from semapact.history import ApprovalHistoryRepository

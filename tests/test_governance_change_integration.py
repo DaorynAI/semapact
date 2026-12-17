@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from typing import Any
+
 from open_data_contract_standard.model import (
     AuthoritativeDefinition,
     CustomProperty,
@@ -16,17 +17,15 @@ from open_data_contract_standard.model import (
     Server,
 )
 
-from semapact.lifecycle.change_classification import classify_contract_change
 from semapact.governance import DecisionResult, evaluate_governance_decision
 from semapact.governance_codes import GovernanceReasonCode
+from semapact.lifecycle.change_classification import classify_contract_change
 from semapact.lifecycle.changes import (
     GovernanceChangeEvidenceSource,
     analyze_governance_changes,
 )
 from semapact.lifecycle.merge_engine import MergeConflict
 from semapact.lifecycle.policy import evaluate_merge_policy
-
-
 
 
 def _make_active_contract(**kwargs: Any) -> OpenDataContractStandard:

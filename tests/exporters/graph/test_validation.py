@@ -1,13 +1,14 @@
-import pytest
 import logging
-from semapact.utils.schema_utils import contract_to_model
 
-from semapact.exporters.graph_exporter import GraphNode, GraphEdge
-from semapact.exporters.graph.validator import (
-    TopologyValidator,
-    TopologyValidationError,
-)
+import pytest
+
 from semapact.exporters.graph.interceptor import SovereigntyInterceptor
+from semapact.exporters.graph.validator import (
+    TopologyValidationError,
+    TopologyValidator,
+)
+from semapact.exporters.graph_exporter import GraphEdge, GraphNode
+from semapact.utils.schema_utils import contract_to_model
 
 
 def test_topology_validator_success():

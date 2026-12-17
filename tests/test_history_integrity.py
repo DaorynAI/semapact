@@ -22,8 +22,6 @@ from semapact.history import (
 from semapact.platforms.git import GitWorkingTreeHistoryRepository
 
 
-
-
 def _contract(*, name: str) -> OpenDataContractStandard:
     return OpenDataContractStandard(
         apiVersion="v3.1.0",

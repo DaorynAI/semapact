@@ -1,8 +1,8 @@
 import logging
 from dataclasses import dataclass, field
-from typing import List, Dict
+from typing import Dict, List
 
-from semapact.exporters.graph_exporter import GraphNode, GraphEdge
+from semapact.exporters.graph_exporter import GraphEdge, GraphNode
 
 logger = logging.getLogger(__name__)
 

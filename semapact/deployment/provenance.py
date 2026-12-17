@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
+from semapact.contractops import ContractRelease
 from semapact.deployment.models import (
     DeploymentPlan,
     validate_deployment_plan_identity,
 )
 from semapact.deployment.source import DeploymentSourceSnapshot
-from semapact.contractops import ContractRelease
-from semapact.governance import DecisionResult, GovernanceDecision
 from semapact.exceptions import ReleaseValidationError
+from semapact.governance import DecisionResult, GovernanceDecision
 
 
 def validate_candidate_deployment_context(

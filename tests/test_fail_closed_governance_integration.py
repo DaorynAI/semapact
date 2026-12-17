@@ -13,10 +13,10 @@ from open_data_contract_standard.model import (
     SchemaProperty,
 )
 
+from semapact.change_context import ChangeContext
 from semapact.core.lifecycle_cli import apply_lifecycle
 from semapact.devops.ci_cd import evaluate_ci_gate
 from semapact.exceptions import GovernanceBlockedError, GovernanceReviewRequiredError
-from semapact.change_context import ChangeContext
 from semapact.governance import (
     GovernanceOperation,
     evaluate_governance_decision,
@@ -416,7 +416,9 @@ def test_classify_repo_sets_blocked_status(tmp_path):
     dump_yaml(contract_to_dict(base_blocked), base_dir / "blocked.yaml")
     dump_yaml(contract_to_dict(cand_blocked), cand_dir / "blocked.yaml")
 
-    from semapact.application.services.repository_classification import classify_contracts_in_repo
+    from semapact.application.services.repository_classification import (
+        classify_contracts_in_repo,
+    )
     changes = classify_contracts_in_repo(
         base_root=str(base_dir),
         candidate_root=str(cand_dir),
@@ -430,5 +432,5 @@ def test_classify_repo_sets_blocked_status(tmp_path):
 def test_apply_release_candidate_requires_opendatacontractstandard_runtime():
     """Verify apply_release_candidate raises TypeError at runtime when passed a dict instead of OpenDataContractStandard."""
     base = _make_contract()
-    candidate_dict = contract_to_dict(base)
+    contract_to_dict(base)
 

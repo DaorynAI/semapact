@@ -18,7 +18,6 @@ from open_data_contract_standard.model import OpenDataContractStandard
 from semapact.core.config import config_manager
 from semapact.exceptions import StorageError, ValidationError
 
-
 LOGGER = logging.getLogger(__name__)
 DEFAULT_SPARKUTILS_MAX_BYTES = int(
     config_manager.get("core.sparkutils_max_bytes", "SEMAPACT_SPARKUTILS_MAX_BYTES", str(10 * 1024 * 1024))
@@ -485,9 +484,9 @@ class _StaticBearerTokenCredential:
         self._access_token_cls = AccessToken
 
     def get_token(self, *scopes: str, **kwargs: Any) -> Any:  # noqa: ARG002
-        import time
         import base64
         import json
+        import time
 
         expires_on = int(time.time()) + self._DEFAULT_TTL_SECONDS
         try:
@@ -498,7 +497,7 @@ class _StaticBearerTokenCredential:
                 payload_json = json.loads(base64.b64decode(payload_part))
                 if "exp" in payload_json:
                     expires_on = int(payload_json["exp"])
-        except Exception:
-            pass
-            
+        except (ValueError, TypeError, KeyError, json.JSONDecodeError) as exc:
+            LOGGER.debug("Failed to parse JWT expiry claim; using default TTL: %s", exc)
+
         return self._access_token_cls(self._token, expires_on)

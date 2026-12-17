@@ -27,7 +27,6 @@ from semapact.schema import (
     compare_schema_snapshots,
 )
 
-
 _MAPPER = SqlSchemaMapper(
     key="databricks",
     server_type="databricks",

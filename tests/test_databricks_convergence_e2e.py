@@ -1,10 +1,7 @@
 from __future__ import annotations
 
-import argparse
-import json
 import re
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -17,14 +14,11 @@ from open_data_contract_standard.model import (
 from semapact.application.services.deployment import DeploymentService
 from semapact.application.services.deployment_workflow import DeploymentWorkflowService
 from semapact.deployment import (
-    DeploymentPlan,
-    DeploymentPreview,
     DeploymentTarget,
     build_candidate_deployment_source,
 )
 from semapact.deployment.models import NativeOperationKind
 from semapact.exceptions import ValidationError
-from semapact.interfaces.commands import deployment_cmd
 from semapact.observation.fingerprint import with_observed_state_fingerprint
 from semapact.observation.models import (
     ObservedAsset,
@@ -36,7 +30,6 @@ from semapact.observation.models import (
 from semapact.observation.providers import RuntimeAssetBinding
 from semapact.platforms.databricks.deployment import DatabricksDeploymentAdapter
 from semapact.reconciliation import RuntimeDriftStatus, classify_reconciliation_status
-
 
 _SOURCE = "workspace:golden"
 _RUNTIME_TARGET = "main.silver"

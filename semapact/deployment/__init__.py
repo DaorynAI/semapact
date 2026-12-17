@@ -5,10 +5,6 @@ from semapact.deployment.adapters import (
     RuntimeReleaseMetadata,
     RuntimeReleaseMetadataProjector,
 )
-from semapact.deployment.provenance import (
-    validate_candidate_deployment_context,
-    validate_contract_release_deployment_context,
-)
 from semapact.deployment.compilers import TransitionCompiler
 from semapact.deployment.models import (
     DeploymentAction,
@@ -24,10 +20,9 @@ from semapact.deployment.planner import (
     build_deployment_actions,
     build_deployment_plan_from_source,
 )
-from semapact.deployment.source import (
-    DeploymentSourceSnapshot,
-    build_candidate_deployment_source,
-    build_contract_release_deployment_source,
+from semapact.deployment.provenance import (
+    validate_candidate_deployment_context,
+    validate_contract_release_deployment_context,
 )
 from semapact.deployment.providers import (
     DeploymentExecutionConfig,
@@ -36,6 +31,11 @@ from semapact.deployment.providers import (
 from semapact.deployment.schema_transitions import (
     AdditiveSchemaTransitionPlanner,
     SchemaTransitionPlanner,
+)
+from semapact.deployment.source import (
+    DeploymentSourceSnapshot,
+    build_candidate_deployment_source,
+    build_contract_release_deployment_source,
 )
 from semapact.deployment.verification import verify_deployment_convergence
 

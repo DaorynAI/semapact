@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from semapact.contractops.context import validate_proposal_context
 from semapact.contractops.integrity import (
-    SEMAPACT_RELEASE_PLAN_NAMESPACE,
     compute_release_plan_id,
 )
 from semapact.contractops.models import ChangeSet, ReleasePlan, ReleasePrecondition

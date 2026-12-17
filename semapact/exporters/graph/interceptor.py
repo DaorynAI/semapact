@@ -1,6 +1,7 @@
 from typing import List
 
 from open_data_contract_standard.model import OpenDataContractStandard
+
 from semapact.exporters.graph_exporter import GraphNode
 
 

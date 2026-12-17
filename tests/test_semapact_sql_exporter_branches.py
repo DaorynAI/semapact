@@ -1,5 +1,4 @@
 import pytest
-
 from open_data_contract_standard.model import (
     DataQuality,
     OpenDataContractStandard,

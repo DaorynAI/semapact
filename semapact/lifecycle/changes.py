@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 from enum import Enum
 from typing import Any
-from pydantic import BaseModel, ConfigDict, JsonValue
 
 from open_data_contract_standard.model import (
     CustomProperty,
@@ -14,6 +13,8 @@ from open_data_contract_standard.model import (
     SchemaObject,
     SchemaProperty,
 )
+from pydantic import BaseModel, ConfigDict, JsonValue
+
 from semapact.governance_codes import GovernanceReasonCode
 from semapact.lifecycle.identity import (
     build_property_index,
@@ -25,7 +26,6 @@ from semapact.lifecycle.status import (
     is_explicitly_deprecated,
     resolve_declared_entity_lifecycle,
 )
-
 
 # ==============================================================================
 # ODCS Field Coverage Contract
@@ -428,8 +428,8 @@ def _analyze_contract_root(
                 identity=identity,
                 path="tags",
                 field="tags",
-                before=base_tags or None,
-                after=cand_tags or None,
+                before=list[JsonValue](base_tags) if base_tags else None,
+                after=list[JsonValue](cand_tags) if cand_tags else None,
                 domain=GovernanceChangeDomain.METADATA,
             )
         )
@@ -567,8 +567,8 @@ def _analyze_schemas_and_properties(
                     identity=schema_ident,
                     path=f"{schema_path}.tags",
                     field="tags",
-                    before=sorted(base_tags) or None,
-                    after=sorted(cand_tags) or None,
+                    before=list[JsonValue](sorted(base_tags)) if base_tags else None,
+                    after=list[JsonValue](sorted(cand_tags)) if cand_tags else None,
                     domain=GovernanceChangeDomain.METADATA,
                 )
             )
@@ -726,8 +726,8 @@ def _compare_single_property_direct(
                 identity=prop_ident,
                 path=f"{prop_path}.enum",
                 field="enum",
-                before=base_enums or None,
-                after=cand_enums or None,
+                before=list[JsonValue](base_enums) if base_enums else None,
+                after=list[JsonValue](cand_enums) if cand_enums else None,
                 domain=GovernanceChangeDomain.STRUCTURE,
             )
         )
@@ -767,8 +767,8 @@ def _compare_single_property_direct(
                 identity=prop_ident,
                 path=f"{prop_path}.tags",
                 field="tags",
-                before=sorted(base_tags) or None,
-                after=sorted(cand_tags) or None,
+                before=list[JsonValue](sorted(base_tags)) if base_tags else None,
+                after=list[JsonValue](sorted(cand_tags)) if cand_tags else None,
                 domain=GovernanceChangeDomain.METADATA,
             )
         )

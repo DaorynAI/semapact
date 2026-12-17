@@ -2,15 +2,14 @@ from __future__ import annotations
 
 import sys
 
-from open_data_contract_standard.model import Server
 import pytest
+from open_data_contract_standard.model import Server
 
 from semapact.exceptions import ValidationError
 from semapact.interfaces import cli
 from semapact.interfaces.commands import deployment_cmd
 from semapact.interfaces.commands.deployment_cmd import DeploymentCommandResult
 from semapact.interfaces.outcomes import ProcessOutcome
-
 
 SOURCE_REFERENCE = "https://workspace.example"
 

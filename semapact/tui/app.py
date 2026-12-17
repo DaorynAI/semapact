@@ -1,19 +1,30 @@
 import argparse
-import sys
 import io
-from typing import List, Dict, Any
+import sys
+from typing import Any, Dict, List
 
-from textual.app import App, ComposeResult
-from textual.containers import Horizontal, Vertical, Container
-from textual.widget import Widget
-from textual.widgets import Header, Footer, OptionList, Static, Log, Input, Button, Label, Select
-from textual.widgets.option_list import Option
-from textual.binding import Binding
 from textual import work
-
+from textual.app import App, ComposeResult
+from textual.binding import Binding
+from textual.containers import Container, Grid, Horizontal, Vertical
 from textual.screen import ModalScreen
-from textual.containers import Grid
-from semapact.interfaces.cli import _build_parser, main as cli_main
+from textual.widget import Widget
+from textual.widgets import (
+    Button,
+    Footer,
+    Header,
+    Input,
+    Label,
+    Log,
+    OptionList,
+    Select,
+    Static,
+)
+from textual.widgets.option_list import Option
+
+from semapact.interfaces.cli import _build_parser
+from semapact.interfaces.cli import main as cli_main
+
 
 class InitConfigModal(ModalScreen[bool]):
     CSS = """
@@ -61,12 +72,6 @@ class DynamicForm(Container):
         self.command_name = command_name
         self.command_help = command_help
         self.fields: Dict[str, Any] = {}
-
-    def compose(self) -> ComposeResult:
-        yield Label(f"Command: {self.command_name}", classes="form-title")
-        if self.command_help:
-            yield Label(self.command_help, classes="form-description")
-        yield Static("Fill in the arguments below:", classes="form-subtitle")
 
     def _create_widget_for_action(self, action: argparse.Action) -> Widget:
         field_id = f"field_{action.dest}"
@@ -304,6 +309,7 @@ class SemaPactTUI(App):
         def handle_init(result: bool) -> None:
             if result:
                 import argparse
+
                 from semapact.interfaces.cli import _run_init
                 _run_init(argparse.Namespace())
                 config_manager._load_configs()

@@ -7,7 +7,10 @@ from typing import Sequence
 
 from open_data_contract_standard.model import OpenDataContractStandard
 
-from semapact.application.models.governance import GovernanceAnalysis, GovernanceProposal
+from semapact.application.models.governance import (
+    GovernanceAnalysis,
+    GovernanceProposal,
+)
 from semapact.change_context import ChangeContext
 from semapact.contractops import build_change_set_from_decision
 from semapact.governance.evaluator import evaluate_governance_decision

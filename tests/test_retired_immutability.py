@@ -17,6 +17,7 @@ from open_data_contract_standard.model import (
     SchemaProperty,
 )
 
+from semapact.application.services.governance import GovernanceService
 from semapact.change_context import ChangeContext
 from semapact.core.loader import ContractLoader
 from semapact.exceptions import GovernanceBlockedError
@@ -36,7 +37,6 @@ from semapact.interfaces.commands.lifecycle_cmd import (
 from semapact.interfaces.commands.merge_cmd import run_merge
 from semapact.interfaces.commands.release_cmd import run_release_classify
 from semapact.orchestrator.pipeline import ContractPipeline
-from semapact.application.services.governance import GovernanceService
 from semapact.utils.schema_utils import contract_to_dict
 from semapact.utils.yaml_utils import dump_yaml
 

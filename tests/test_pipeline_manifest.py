@@ -12,13 +12,12 @@ from open_data_contract_standard.model import (
     SchemaProperty,
 )
 
-from semapact.exceptions import GovernanceReviewRequiredError
 from semapact.change_context import ChangeContext
+from semapact.exceptions import GovernanceReviewRequiredError
 from semapact.governance import enforce_governance_gate
 from semapact.governance.evaluator import evaluate_governance_decision
 from semapact.lifecycle.merge_engine import MergeResult
 from semapact.orchestrator.pipeline import ContractPipeline, _build_manifest_payload
-
 
 TEST_CONTEXT = ChangeContext(effective_date=date(2026, 1, 1))
 

@@ -1,4 +1,35 @@
+from semapact.lifecycle.changes import (
+    GovernanceChange,
+    GovernanceChangeDomain,
+    GovernanceChangeEvidence,
+    GovernanceChangeEvidenceSource,
+    GovernanceChangeType,
+    GovernanceEntityType,
+    analyze_governance_changes,
+    describe_governance_change,
+    governance_change_sort_key,
+)
 from semapact.lifecycle.helpers import schema_items
+from semapact.lifecycle.identity import (
+    PropertyIdentity,
+    SchemaIdentity,
+    build_property_index,
+    build_schema_index,
+)
+from semapact.lifecycle.merge_engine import (
+    ContractMergeEngine,
+    MergeConflict,
+    MergeResult,
+)
+from semapact.lifecycle.policy import (
+    BreakingChange,
+    PolicyEvaluation,
+    evaluate_merge_policy,
+)
+from semapact.lifecycle.relationships import (
+    normalize_endpoint_value,
+    normalize_relationship_endpoint,
+)
 from semapact.lifecycle.status import (
     LIFECYCLE_STATUS_PROPERTY,
     LifecycleStatus,
@@ -12,37 +43,6 @@ from semapact.lifecycle.status import (
     resolve_declared_entity_lifecycle,
     resolve_property_lifecycle,
     resolve_schema_lifecycle,
-)
-from semapact.lifecycle.identity import (
-    SchemaIdentity,
-    PropertyIdentity,
-    build_schema_index,
-    build_property_index,
-)
-from semapact.lifecycle.merge_engine import (
-    ContractMergeEngine,
-    MergeConflict,
-    MergeResult,
-)
-from semapact.lifecycle.changes import (
-    GovernanceChange,
-    GovernanceChangeDomain,
-    GovernanceChangeEvidence,
-    GovernanceChangeEvidenceSource,
-    GovernanceChangeType,
-    GovernanceEntityType,
-    analyze_governance_changes,
-    describe_governance_change,
-    governance_change_sort_key,
-)
-from semapact.lifecycle.policy import (
-    BreakingChange,
-    PolicyEvaluation,
-    evaluate_merge_policy,
-)
-from semapact.lifecycle.relationships import (
-    normalize_endpoint_value,
-    normalize_relationship_endpoint,
 )
 
 __all__ = [

@@ -25,7 +25,11 @@ from semapact.observation.canonical import (
     normalize_casefold_text,
     normalize_optional_text,
 )
-from semapact.observation.models import ObservedAsset, ObservedPlatformState, ObservedProperty
+from semapact.observation.models import (
+    ObservedAsset,
+    ObservedPlatformState,
+    ObservedProperty,
+)
 
 OBSERVED_STATE_FINGERPRINT_VERSION = "obs-v2"
 OBSERVED_STATE_FINGERPRINT_ALGORITHM = "sha256"

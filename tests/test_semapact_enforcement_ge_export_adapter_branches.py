@@ -1,8 +1,8 @@
-import pytest
 import builtins
 import sys
 from types import ModuleType
 
+import pytest
 
 import semapact.quality.ge_exporter as ge_adapter
 

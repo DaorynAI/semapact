@@ -1,6 +1,9 @@
 """Architecture tests for application/domain/package ownership boundaries."""
 
-from semapact.application.models.governance import GovernanceAnalysis, GovernanceProposal
+from semapact.application.models.governance import (
+    GovernanceAnalysis,
+    GovernanceProposal,
+)
 from semapact.application.models.reconciliation import RuntimeReconciliation
 from semapact.application.models.release import ReleasePlanningResult
 from semapact.application.services.deployment import DeploymentService

@@ -8,10 +8,11 @@ from open_data_contract_standard.model import (
     SchemaProperty,
 )
 
+from semapact.application.services.deployment import DeploymentService
 from semapact.deployment import (
     DeploymentAction,
-    DeploymentAdapter,
     DeploymentActionKind,
+    DeploymentAdapter,
     DeploymentPlan,
     DeploymentPreview,
     DeploymentTarget,
@@ -25,7 +26,6 @@ from semapact.deployment.models import (
 from semapact.exceptions import ValidationError
 from semapact.observation import ObservedPlatformState, with_observed_state_fingerprint
 from semapact.reconciliation import ReconciliationResult
-from semapact.application.services.deployment import DeploymentService
 
 CAPTURED_AT = datetime(2026, 9, 10, 10, 0, tzinfo=timezone.utc)
 SOURCE_REFERENCE = "https://adb.example"

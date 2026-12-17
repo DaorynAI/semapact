@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 import subprocess
-from datetime import date
 from types import SimpleNamespace
 
 import pytest
@@ -10,7 +9,6 @@ import pytest
 from semapact.devops.audit import build_audit_metadata
 from semapact.devops.ci_cd import evaluate_ci_gate, write_ci_summary
 from semapact.devops.pr_creator import AzureDevOpsConfig, PullRequestCreator
-
 
 
 def _creator() -> PullRequestCreator:

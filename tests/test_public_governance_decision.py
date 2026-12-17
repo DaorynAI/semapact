@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import pytest
-from pydantic import ValidationError as PydanticValidationError
 from open_data_contract_standard.model import (
     CustomProperty,
     OpenDataContractStandard,
     SchemaObject,
     SchemaProperty,
 )
+from pydantic import ValidationError as PydanticValidationError
 
 from semapact.governance import (
     PublicChangeEvidenceV1,

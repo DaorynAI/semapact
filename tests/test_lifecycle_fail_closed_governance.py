@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import date
+
 from open_data_contract_standard.model import (
     CustomProperty,
     OpenDataContractStandard,
@@ -8,12 +9,12 @@ from open_data_contract_standard.model import (
     SchemaProperty,
 )
 
+from semapact.application.services.governance import GovernanceService
 from semapact.change_context import ChangeContext
 from semapact.governance.evaluator import evaluate_governance_decision
 from semapact.governance.models import DecisionResult
 from semapact.governance_codes import GovernanceReasonCode
 from semapact.lifecycle.merge_engine import ContractMergeEngine
-from semapact.application.services.governance import GovernanceService
 
 TEST_CONTEXT = ChangeContext(effective_date=date(2026, 8, 14))
 

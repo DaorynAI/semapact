@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-
 import pytest
 from open_data_contract_standard.model import (
     OpenDataContractStandard,
@@ -17,7 +16,6 @@ from semapact.contractops import (
 )
 from semapact.exceptions import ReleaseValidationError
 from semapact.governance import evaluate_governance_decision
-
 
 
 def _contract(

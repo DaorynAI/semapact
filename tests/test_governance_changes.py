@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from typing import Any
+
 from open_data_contract_standard.model import (
     AuthoritativeDefinition,
     CustomProperty,

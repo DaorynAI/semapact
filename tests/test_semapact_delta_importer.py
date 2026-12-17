@@ -156,6 +156,7 @@ def test_delta_importer_supports_multiple_tables(
 
 def test_delta_import_to_spark_sql_export_integration(tmp_path):
     from pathlib import Path
+
     from semapact.exporters.sql_exporter import export_contract_to_spark_sql
 
     table_path = tmp_path / "finance_transactions"

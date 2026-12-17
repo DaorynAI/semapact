@@ -1,10 +1,11 @@
 """SemaPact Governance Kernel package."""
 
-from semapact.governance_codes import (
-    GOVERNANCE_REASON_REGISTRY,
-    GovernanceReasonCode,
-    GovernanceReasonDefinition,
-    GovernanceSeverity,
+from semapact.governance.evaluator import evaluate_governance_decision
+from semapact.governance.gate import (
+    GovernanceGateResult,
+    GovernanceOperation,
+    enforce_governance_gate,
+    evaluate_governance_gate,
 )
 from semapact.governance.models import (
     ChangeEvidence,
@@ -14,13 +15,6 @@ from semapact.governance.models import (
     GovernanceReason,
     PolicyOutcome,
     ValidationOutcome,
-)
-from semapact.governance.evaluator import evaluate_governance_decision
-from semapact.governance.gate import (
-    GovernanceGateResult,
-    GovernanceOperation,
-    enforce_governance_gate,
-    evaluate_governance_gate,
 )
 from semapact.governance.public import (
     PublicChangeDomain,
@@ -40,6 +34,12 @@ from semapact.governance.public import (
     PublicValidationOutcomeV1,
     serialize_public_governance_decision,
     to_public_governance_decision,
+)
+from semapact.governance_codes import (
+    GOVERNANCE_REASON_REGISTRY,
+    GovernanceReasonCode,
+    GovernanceReasonDefinition,
+    GovernanceSeverity,
 )
 
 __all__ = [

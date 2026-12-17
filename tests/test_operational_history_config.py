@@ -2,13 +2,14 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+
 import pytest
 from pydantic import ValidationError as PydanticValidationError
 
 from semapact.core.config_schema import (
     DeltaOperationalHistoryConfig,
-    SQLiteOperationalHistoryConfig,
     SemaPactConfigSchema,
+    SQLiteOperationalHistoryConfig,
     operational_history_uri_from_config,
     parse_operational_history_config,
     published_config_json_schema,

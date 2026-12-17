@@ -20,15 +20,14 @@ from semapact.deployment.providers import (
 )
 from semapact.exceptions import ValidationError
 from semapact.observation.providers import RuntimeProvider
+from semapact.platforms.databricks.target import parse_databricks_runtime_target
 from semapact.platforms.databricks.transition_compiler import (
     DatabricksTransitionCompiler,
 )
-from semapact.platforms.databricks.target import parse_databricks_runtime_target
 from semapact.platforms.databricks.transition_planner import (
     DatabricksSchemaTransitionPlanner,
 )
 from semapact.schema import SqlSchemaMapper, validate_simple_sql_identifier
-
 
 _TERMINAL_STATES = {"SUCCEEDED", "FAILED", "CANCELED", "CLOSED"}
 
@@ -245,9 +244,10 @@ class DatabricksDeploymentAdapter(DeploymentOrchestrator):
         reserved_keys: tuple[str, ...],
     ) -> dict[str, str]:
         keys = ", ".join(_sql_string(key) for key in reserved_keys)
+        escaped_catalog = catalog.replace("`", "``")
         statement = (
-            "SELECT tag_name, tag_value "
-            f"FROM `{catalog}`.information_schema.table_tags "
+            "SELECT tag_name, tag_value "  # noqa: S608
+            f"FROM `{escaped_catalog}`.information_schema.table_tags "
             f"WHERE schema_name = {_sql_string(schema_name.casefold())} "
             f"AND table_name = {_sql_string(table_name.casefold())} "
             f"AND tag_name IN ({keys})"
@@ -258,7 +258,7 @@ class DatabricksDeploymentAdapter(DeploymentOrchestrator):
                 raise RuntimeError(
                     "Databricks table tag query returned an invalid row"
                 )
-            key, value = row
+            key, value = str(row[0]), str(row[1])
             if key in current:
                 raise RuntimeError(
                     f"Databricks table tag query returned duplicate key: {key}"

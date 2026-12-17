@@ -21,7 +21,9 @@ class ContractOpsModel(BaseModel):
         # Import lazily so the integrity module can depend on concrete ContractOps
         # model classes without creating a module-import cycle. Identity-bearing
         # artifacts therefore fail closed both on construction and rehydration.
-        from semapact.contractops.integrity import validate_contractops_artifact_identity
+        from semapact.contractops.integrity import (
+            validate_contractops_artifact_identity,
+        )
 
         validate_contractops_artifact_identity(self)
 

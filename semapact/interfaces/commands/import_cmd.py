@@ -3,6 +3,7 @@ import logging
 from pathlib import Path
 from typing import Any
 
+from semapact.application.services.governance import GovernanceService
 from semapact.core.plugin_registry import PluginRegistry
 from semapact.governance import GovernanceOperation, enforce_governance_gate
 from semapact.interfaces.commands.utils import (
@@ -10,11 +11,12 @@ from semapact.interfaces.commands.utils import (
     _resolve_adls_oauth_token_from_config,
     _split_discovered_delta_tables,
 )
-from semapact.application.services.governance import GovernanceService
+
 
 def run_import(args: argparse.Namespace) -> Path:
-    from semapact.core.loader import ContractLoader
     from datacontract.data_contract import DataContract
+
+    from semapact.core.loader import ContractLoader
     from semapact.importers.unity_importer import import_unity_contract
     from semapact.utils.schema_utils import contract_to_dict
     from semapact.utils.yaml_utils import dump_yaml

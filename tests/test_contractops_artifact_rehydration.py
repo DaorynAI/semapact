@@ -29,8 +29,6 @@ from semapact.contractops import (
 from semapact.governance import evaluate_governance_decision
 
 
-
-
 def _contract(*, name: str) -> OpenDataContractStandard:
     return OpenDataContractStandard(
         apiVersion="v3.1.0",

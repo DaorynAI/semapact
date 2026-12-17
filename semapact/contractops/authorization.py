@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from semapact.contractops.context import validate_release_context
 from semapact.contractops.integrity import (
-    SEMAPACT_CONTRACTOPS_AUTHORIZATION_NAMESPACE,
     compute_contractops_authorization_id,
 )
 from semapact.contractops.models import (

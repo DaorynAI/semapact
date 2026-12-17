@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import argparse
-from dataclasses import dataclass
 import json
+from dataclasses import dataclass
 from typing import Literal
 
 from semapact.application.models.reconciliation import RuntimeReconciliation
 from semapact.application.services.reconciliation import ReconciliationService
-from semapact.interfaces.outcomes import ProcessOutcome, outcome_from_reconciliation_status
+from semapact.interfaces.outcomes import (
+    ProcessOutcome,
+    outcome_from_reconciliation_status,
+)
 
 
 @dataclass(frozen=True)
