@@ -127,6 +127,9 @@ markers = [
   "live_databricks: opt-in tests against a real Databricks workspace",
 ]
 
+[tool.ruff.lint]
+select = ["E9", "F63", "F7", "F82", "E722", "B904"]
+
 [tool.setuptools.packages.find]
 include = ["semapact*"]
 

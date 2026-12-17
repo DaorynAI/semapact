@@ -13,10 +13,10 @@ class InMemoryGraphBuilder:
             import networkx as nx
 
             self.nx = nx
-        except ImportError:
+        except ImportError as exc:
             raise ImportError(
                 "networkx is required to build the graph. Please install with `pip install networkx` or `uv sync --extra graph`"
-            )
+            ) from exc
 
     def build(self) -> Any:
         graph = self.nx.MultiDiGraph()

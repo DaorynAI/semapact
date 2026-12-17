@@ -10,7 +10,7 @@ def run_export(args: argparse.Namespace) -> str:
         try:
             export_args_dict = json.loads(args.export_args)
         except json.JSONDecodeError as exc:
-            raise ValueError(f"Failed to parse --export-args as JSON: {exc}")
+            raise ValueError(f"Failed to parse --export-args as JSON: {exc}") from exc
 
     # Common validation: schema name must exist if provided
     from semapact.utils.schema_utils import contract_to_model
