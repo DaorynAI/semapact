@@ -365,10 +365,43 @@ def _build_parser() -> argparse.ArgumentParser:
 
     release_classify_repo_parser = release_subparsers.add_parser(
         "classify-repo",
-        help="Classify per-contract required bumps across two contract roots",
+        help="Classify per-contract governance changes across roots or against a Git ref",
     )
-    release_classify_repo_parser.add_argument("--base-root", required=True)
-    release_classify_repo_parser.add_argument("--candidate-root", required=True)
+    release_classify_repo_parser.add_argument(
+        "--base-root",
+        help="Base contract directory root (requires --candidate-root; mutually exclusive with --base-ref)",
+    )
+    release_classify_repo_parser.add_argument(
+        "--candidate-root",
+        help="Candidate contract directory root (requires --base-root; mutually exclusive with --base-ref)",
+    )
+    release_classify_repo_parser.add_argument(
+        "--base-ref",
+        help="Read-only Git base ref to diff against (mutually exclusive with --base-root/--candidate-root)",
+    )
+    release_classify_repo_parser.add_argument(
+        "--repository-root",
+        default=".",
+        help="Git repository root used with --base-ref (default: current directory)",
+    )
+    release_classify_repo_parser.add_argument(
+        "--include",
+        action="append",
+        default=[],
+        help="Repeatable glob pattern of relative contract paths to include",
+    )
+    release_classify_repo_parser.add_argument(
+        "--exclude",
+        action="append",
+        default=[],
+        help="Repeatable glob pattern of relative contract paths to exclude",
+    )
+    release_classify_repo_parser.add_argument(
+        "--fail-on",
+        choices=["block", "review", "breaking", "none"],
+        default="none",
+        help="Exit non-zero when matching governance changes are detected (default: none)",
+    )
 
 
     doctor_parser = subparsers.add_parser(
@@ -661,10 +694,12 @@ def main() -> int:
                 run_release_approve,
                 run_release_assess,
                 run_release_classify,
-                run_release_classify_repo,
+                run_release_classify_repo_command,
                 run_release_finalize,
                 run_release_plan,
             )
+            from semapact.interfaces.outcomes import exit_code_from_outcome
+
             if args.release_command == "assess":
                 payload = run_release_assess(args)
                 print(json.dumps(payload, indent=2, sort_keys=True))
@@ -686,9 +721,9 @@ def main() -> int:
                 print(json.dumps(payload, indent=2, sort_keys=True))
                 return 0
             if args.release_command == "classify-repo":
-                payload = run_release_classify_repo(args)
+                payload, outcome = run_release_classify_repo_command(args)
                 print(json.dumps(payload, indent=2, sort_keys=True))
-                return 0
+                return int(exit_code_from_outcome(outcome))
 
         from semapact.interfaces.outcomes import CliExitCode
         parser.error(f"Unknown command: {args.command}")
