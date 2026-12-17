@@ -186,14 +186,96 @@ def run_release_plan(args: argparse.Namespace) -> dict[str, Any]:
 
 
 def run_release_classify_repo(args: argparse.Namespace) -> dict[str, Any]:
+    payload, _ = run_release_classify_repo_command(args)
+    return payload
+
+
+def run_release_classify_repo_command(
+    args: argparse.Namespace,
+) -> tuple[dict[str, Any], Any]:
     from semapact.application.services.repository_classification import (
+        classify_contracts_against_git_ref,
         classify_contracts_in_repo,
         repository_change_to_dict,
     )
+    from semapact.exceptions import ValidationError
 
-    results = classify_contracts_in_repo(
-        base_root=args.base_root,
-        candidate_root=args.candidate_root,
+    base_ref = getattr(args, "base_ref", None)
+    base_root = getattr(args, "base_root", None)
+    candidate_root = getattr(args, "candidate_root", None)
+    repository_root = getattr(args, "repository_root", ".")
+    include = tuple(getattr(args, "include", None) or ())
+    exclude = tuple(getattr(args, "exclude", None) or ())
+    fail_on = str(getattr(args, "fail_on", "none") or "none")
+
+    if base_ref and (base_root or candidate_root):
+        raise ValidationError(
+            "--base-ref is mutually exclusive with --base-root and --candidate-root"
+        )
+
+    if base_ref:
+        results = classify_contracts_against_git_ref(
+            base_ref=base_ref,
+            repository_root=repository_root,
+            include=include,
+            exclude=exclude,
+        )
+    elif base_root and candidate_root:
+        results = classify_contracts_in_repo(
+            base_root=base_root,
+            candidate_root=candidate_root,
+            include=include,
+            exclude=exclude,
+        )
+    else:
+        raise ValidationError(
+            "Specify either --base-ref or both --base-root and --candidate-root"
+        )
+
+    outcome = resolve_classify_repo_outcome(results, fail_on=fail_on)
+    payload = {"contracts": [repository_change_to_dict(item) for item in results]}
+    return payload, outcome
+
+
+def resolve_classify_repo_outcome(results: list[Any], *, fail_on: str) -> Any:
+    """Resolve standardized ProcessOutcome for `release classify-repo --fail-on`."""
+    from semapact.governance import DecisionResult
+    from semapact.interfaces.outcomes import ProcessOutcome
+
+    if fail_on == "none":
+        return ProcessOutcome.SUCCESS
+
+    has_block = any(
+        item.status == "blocked"
+        or (
+            item.governance_decision is not None
+            and item.governance_decision.decision is DecisionResult.BLOCK
+        )
+        for item in results
     )
-    return {"contracts": [repository_change_to_dict(item) for item in results]}
+    if has_block:
+        return ProcessOutcome.GOVERNANCE_BLOCKED
+
+    if fail_on == "block":
+        return ProcessOutcome.SUCCESS
+
+    if fail_on == "breaking":
+        has_breaking = any(
+            item.governance_decision is not None and item.governance_decision.breaking
+            for item in results
+        )
+        return ProcessOutcome.REVIEW_REQUIRED if has_breaking else ProcessOutcome.SUCCESS
+
+    if fail_on == "review":
+        has_review = any(
+            item.governance_decision is not None
+            and item.governance_decision.decision is DecisionResult.REVIEW
+            for item in results
+        )
+        return ProcessOutcome.REVIEW_REQUIRED if has_review else ProcessOutcome.SUCCESS
+
+    from semapact.exceptions import ValidationError
+
+    raise ValidationError(f"Unsupported --fail-on policy: {fail_on!r}")
+
 
