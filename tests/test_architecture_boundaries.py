@@ -161,3 +161,51 @@ def test_core_imports_stay_lazy_for_optional_dependencies() -> None:
     loaded = set(json.loads(proc.stdout))
     eager_optional = sorted(loaded & OPTIONAL_PROVIDER_DEPS)
     assert not eager_optional, f"Core imports eagerly loaded optional dependencies: {eager_optional}"
+
+
+def test_application_models_are_frozen_and_exported() -> None:
+    """Every public dataclass in semapact/application/models/*.py must be frozen and exported in __all__."""
+    import dataclasses
+    import importlib
+
+    import semapact.application.models as app_models
+
+    exported = set(getattr(app_models, "__all__", ()))
+    violations: list[str] = []
+
+    for py_file in sorted((SEMAPACT_ROOT / "application" / "models").glob("*.py")):
+        if py_file.name == "__init__.py":
+            continue
+        mod_name = f"semapact.application.models.{py_file.stem}"
+        mod = importlib.import_module(mod_name)
+        for attr_name, obj in vars(mod).items():
+            if attr_name.startswith("_") or not isinstance(obj, type):
+                continue
+            if obj.__module__ != mod_name:
+                continue
+            if dataclasses.is_dataclass(obj) and not obj.__dataclass_params__.frozen:
+                violations.append(f"{mod_name}.{attr_name} must be frozen=True")
+            if attr_name not in exported:
+                violations.append(f"{mod_name}.{attr_name} missing from semapact.application.models.__all__")
+
+    assert not violations, "Application DTO contract violations:\n" + "\n".join(violations)
+
+
+def test_application_does_not_import_private_domain_symbols() -> None:
+    """Application modules must consume public domain APIs, not private _-prefixed helpers."""
+    violations: list[str] = []
+
+    for py_file in sorted((SEMAPACT_ROOT / "application").rglob("*.py")):
+        rel = py_file.relative_to(REPO_ROOT).as_posix()
+        tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and node.module and node.module.startswith("semapact."):
+                target_pkg = node.module.split(".")[1]
+                if target_pkg in DOMAIN_PACKAGES:
+                    for alias in node.names:
+                        if alias.name.startswith("_"):
+                            violations.append(
+                                f"{rel}:{node.lineno}: imports private domain symbol {node.module}.{alias.name}"
+                            )
+
+    assert not violations, "Private cross-package domain imports:\n" + "\n".join(violations)
