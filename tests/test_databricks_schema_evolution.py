@@ -314,3 +314,17 @@ def test_desired_schema_validation_rejects_unsafe_physical_type() -> None:
             _schema(_property("id", "STRING);DROP")),
             asset_identity="orders",
         )
+
+
+def test_desired_schema_validation_wraps_upstream_sql_ddl_value_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def _raise_value_error(*_args: object, **_kwargs: object) -> str:
+        raise ValueError("The physicalType 'STRING);DROP' cannot be written as a databricks type.")
+
+    monkeypatch.setattr("semapact.schema.mapping.to_sql_ddl", _raise_value_error)
+    with pytest.raises(ValidationError, match="Unsupported databricks physicalType"):
+        _MAPPER.map_desired_asset(
+            _schema(_property("id", "STRING);DROP")),
+            asset_identity="orders",
+        )
