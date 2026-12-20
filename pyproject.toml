@@ -151,6 +151,7 @@ files = [
   "semapact/reconciliation",
   "semapact/revision",
   "semapact/runtime",
+  "semapact/verification",
   "semapact/versioning.py",
 ]
 

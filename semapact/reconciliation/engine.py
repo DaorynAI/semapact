@@ -18,6 +18,10 @@ from semapact.reconciliation.models import (
     ReconciliationSubject,
     RuntimeReasonCode,
 )
+from semapact.reconciliation.system_columns import (
+    ExcludedSystemColumn,
+    SystemColumnExclusionPolicy,
+)
 from semapact.schema import (
     PassThroughSchemaMapper,
     SchemaDifference,
@@ -47,12 +51,17 @@ def reconcile_governed_contract(
     *,
     asset_bindings: Sequence[RuntimeAssetBinding] | None = None,
     schema_mapper: SchemaMapper | None = None,
+    system_column_exclusions: SystemColumnExclusionPolicy | None = None,
 ) -> ReconciliationResult:
     """Compare governed ODCS desired state with platform-neutral observed state.
 
     Shared schema mapping projects both source models into normalized snapshots.
     The shared comparator finds raw schema facts exactly once. Reconciliation
     projects those facts into stable runtime reason codes.
+
+    Optional `system_column_exclusions` must be explicitly supplied by a trusted
+    caller or profile and only excludes observed-only extra properties (never
+    governed properties declared in the contract).
     """
     governed_assets = build_schema_index(contract)
     mapper = schema_mapper or _PASSTHROUGH_SCHEMA_MAPPER
@@ -79,16 +88,41 @@ def reconcile_governed_contract(
         ),
     )
 
+    differences: list[ReconciliationDifference] = []
+    excluded_columns: list[ExcludedSystemColumn] = []
+    for item in comparison.differences:
+        diff = _reconciliation_difference(item)
+        if (
+            system_column_exclusions is not None
+            and diff.reason_code is RuntimeReasonCode.RUNTIME_PROPERTY_ADDED
+            and diff.property_identity is not None
+        ):
+            matched_rule = system_column_exclusions.match(
+                asset_identity=diff.asset_identity,
+                property_identity=diff.property_identity,
+            )
+            if matched_rule is not None:
+                excluded_columns.append(
+                    ExcludedSystemColumn(
+                        asset_identity=diff.asset_identity,
+                        property_identity=diff.property_identity,
+                        path=diff.path,
+                        reason=matched_rule.reason,
+                    )
+                )
+                continue
+        differences.append(diff)
+
+    excluded_columns.sort(key=lambda col: (col.asset_identity, col.property_identity))
+
     return ReconciliationResult(
         contract_id=_required_contract_text(getattr(contract, "id", None), field="id"),
         contract_version=_required_contract_text(getattr(contract, "version", None), field="version"),
         observation_source_identifier=observation.source_identifier,
         observation_fingerprint=observation.fingerprint or fingerprint_observed_state(observation),
-        differences=tuple(
-            _reconciliation_difference(item)
-            for item in comparison.differences
-        ),
+        differences=tuple(differences),
         unverified_paths=comparison.unverified_paths,
+        excluded_system_columns=tuple(excluded_columns),
     )
 
 

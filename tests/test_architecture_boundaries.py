@@ -27,6 +27,7 @@ DOMAIN_PACKAGES = frozenset(
         "revision",
         "runtime",
         "schema",
+        "verification",
         "versioning",
     }
 )
@@ -42,6 +43,7 @@ OPTIONAL_PROVIDER_DEPS = frozenset(
         "deltalake",
         "duckdb",
         "great_expectations",
+        "langgraph",
         "litellm",
         "networkx",
         "openai",
@@ -146,6 +148,7 @@ def test_core_imports_stay_lazy_for_optional_dependencies() -> None:
         "import semapact.interfaces.cli\n"
         "import semapact.lifecycle\n"
         "import semapact.reconciliation\n"
+        "import semapact.verification\n"
         "loaded = sorted({m.split('.')[0] for m in sys.modules})\n"
         "print(json.dumps(loaded))\n"
     )
@@ -297,5 +300,22 @@ def test_no_ad_hoc_validation_severity_string_checks_outside_validator() -> None
                         )
 
     assert not violations, "Ad-hoc ValidationIssue severity string checks:\n" + "\n".join(violations)
+
+
+def test_single_authority_for_verification_redaction() -> None:
+    """Application services must delegate redaction to semapact.verification.redaction."""
+    violations: list[str] = []
+    services_dir = SEMAPACT_ROOT / "application" / "services"
+    for py_file in sorted(services_dir.glob("*.py")):
+        rel = py_file.relative_to(REPO_ROOT).as_posix()
+        tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.FunctionDef) and "redact" in node.name.lower():
+                violations.append(
+                    f"{rel}:{node.lineno}:{node.name} duplicates verification redaction authority"
+                )
+
+    assert not violations, "Duplicate redaction helpers in application/services:\n" + "\n".join(violations)
+
 
 

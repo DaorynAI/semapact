@@ -14,14 +14,22 @@ from semapact.reconciliation.status import (
     RuntimeDriftStatus,
     classify_reconciliation_status,
 )
+from semapact.reconciliation.system_columns import (
+    ExcludedSystemColumn,
+    SystemColumnExclusionPolicy,
+    SystemColumnRule,
+)
 
 __all__ = [
+    "ExcludedSystemColumn",
     "ReconciliationDifference",
     "ReconciliationDifferenceType",
     "ReconciliationResult",
     "ReconciliationSubject",
     "RuntimeDriftStatus",
     "RuntimeReasonCode",
+    "SystemColumnExclusionPolicy",
+    "SystemColumnRule",
     "classify_reconciliation_status",
     "reconcile_governed_contract",
     "runtime_asset_specs_from_contract",

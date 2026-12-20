@@ -8,6 +8,7 @@ high-volume in CI/CD environments.
 from __future__ import annotations
 
 import uuid
+from collections.abc import Sequence
 from datetime import datetime, timezone
 from typing import Literal, Protocol
 
@@ -15,6 +16,7 @@ from pydantic import BaseModel, ConfigDict, field_validator, model_validator
 
 from semapact.reconciliation import RuntimeDriftStatus
 from semapact.utils.deterministic import deterministic_uuid5
+from semapact.verification import CheckResult
 
 SEMAPACT_OPERATIONAL_DEPLOYMENT_NAMESPACE = uuid.UUID(
     "9c0c69eb-6294-48d3-93b7-0959a122168e"
@@ -191,3 +193,97 @@ def build_operational_deployment_event(
 
 def compute_operational_deployment_event_id(**payload: object) -> str:
     return deterministic_uuid5(SEMAPACT_OPERATIONAL_DEPLOYMENT_NAMESPACE, payload)
+
+
+SEMAPACT_OPERATIONAL_CHECK_NAMESPACE = uuid.UUID(
+    "4a48763e-028f-4e65-95cf-54cc04a7d5e5"
+)
+
+
+class OperationalCheckRecord(BaseModel):
+    """One immutable, redacted independent check record for operational persistence."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    record_id: str
+    record_version: Literal["1"] = "1"
+    evaluation_id: str
+    run_id: str | None = None
+    check_result: CheckResult
+
+    @field_validator("record_id", "evaluation_id")
+    @classmethod
+    def _require_non_empty(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("value must not be empty")
+        return cleaned
+
+    @field_validator("run_id")
+    @classmethod
+    def _normalize_run_id(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        return cleaned or None
+
+    @model_validator(mode="after")
+    def _validate_record_id(self) -> OperationalCheckRecord:
+        expected = compute_operational_check_record_id(
+            record_version=self.record_version,
+            evaluation_id=self.evaluation_id,
+            run_id=self.run_id,
+            check_result=self.check_result.model_dump(mode="json"),
+        )
+        if self.record_id != expected:
+            raise ValueError(
+                "OperationalCheckRecord deterministic identity does not match content"
+            )
+        return self
+
+
+class OperationalCheckHistoryStore(Protocol):
+    """Storage-neutral operational store for independent CheckResults (never Git ledger)."""
+
+    def record_check_result(self, record: OperationalCheckRecord) -> None: ...
+
+    def record_check_batch(
+        self, records: Sequence[OperationalCheckRecord]
+    ) -> None: ...
+
+    def list_check_results(
+        self,
+        *,
+        run_id: str | None = None,
+        evaluation_id: str | None = None,
+        contract_id: str | None = None,
+        check_id: str | None = None,
+    ) -> tuple[OperationalCheckRecord, ...]: ...
+
+
+def build_operational_check_record(
+    check_result: CheckResult,
+    *,
+    evaluation_id: str,
+    run_id: str | None = None,
+) -> OperationalCheckRecord:
+    """Build an immutable OperationalCheckRecord with verified deterministic identity."""
+    normalized_eval = evaluation_id.strip()
+    normalized_run = run_id.strip() if run_id is not None and run_id.strip() else None
+    record_id = compute_operational_check_record_id(
+        record_version="1",
+        evaluation_id=normalized_eval,
+        run_id=normalized_run,
+        check_result=check_result.model_dump(mode="json"),
+    )
+    return OperationalCheckRecord(
+        record_id=record_id,
+        record_version="1",
+        evaluation_id=normalized_eval,
+        run_id=normalized_run,
+        check_result=check_result,
+    )
+
+
+def compute_operational_check_record_id(**payload: object) -> str:
+    return deterministic_uuid5(SEMAPACT_OPERATIONAL_CHECK_NAMESPACE, payload)
