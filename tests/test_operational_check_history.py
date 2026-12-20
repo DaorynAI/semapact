@@ -109,9 +109,20 @@ def test_sqlite_check_history_roundtrip_filtering_idempotency_and_redaction(tmp_
     assert store.list_check_results(evaluation_id="eval-A", check_id="dq.sql") == (rec2,)
     assert store.list_check_results(contract_id="other-dp") == ()
 
-    # Inspect raw SQLite payload_json directly to prove zero secret/sample leakage at rest
+    # Inspect raw SQLite payload_json and query indexes
     with sqlite3.connect(db_path) as conn:
         raw_rows = conn.execute("SELECT payload_json FROM check_results").fetchall()
+        indexes = {
+            row[0]
+            for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'check_results'"
+            ).fetchall()
+        }
+    assert {
+        "idx_check_results_run_id",
+        "idx_check_results_evaluation_id",
+        "idx_check_results_contract_id",
+    }.issubset(indexes)
     assert len(raw_rows) == 2
     combined = "\n".join(row[0] for row in raw_rows)
     assert "dapi_secret_token_999" not in combined

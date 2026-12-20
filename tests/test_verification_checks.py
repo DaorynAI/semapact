@@ -15,6 +15,8 @@ from semapact.verification import (
     MAX_FEEDBACK_POINTERS,
     MAX_FEEDBACK_SUMMARY_CHARS,
     MAX_POINTER_HINT_CHARS,
+    MAX_POINTER_LOCATION_CHARS,
+    MAX_POINTER_RULE_ID_CHARS,
     AgentFeedbackSummary,
     ArtifactDigestBinding,
     CheckExecutionContext,
@@ -561,3 +563,220 @@ def test_tiered_executor_respects_l1_hard_gate_flag_isolation_and_exception_reda
     assert l2_res.outcome == CheckOutcome.INDETERMINATE
     assert l2_res.failure_class == CheckFailureClass.EXECUTION_ERROR
     assert "dapi_super_secret_token" not in json.dumps(l2_res.model_dump(mode="json"))
+
+
+def test_executor_catches_invalid_raw_check_outcome_and_short_circuits_higher_tiers() -> None:
+    registry = CheckRegistry()
+    l2_calls: list[str] = []
+
+    def broken_plugin_l0(_ctx: CheckExecutionContext) -> RawCheckOutcome:
+        # Invalid invariant combination (FAIL + NONE) must not crash the whole batch
+        return RawCheckOutcome(
+            outcome=CheckOutcome.FAIL,
+            failure_class=CheckFailureClass.NONE,
+            summary="broken plugin forgot failure_class Bearer dapi_leak_123",
+        )
+
+    registry.register(
+        CheckSpec(
+            check_id="l0.broken",
+            tier=CheckTier.L0_STATIC,
+            handler=broken_plugin_l0,
+            trust_source=CheckTrustSource.ALLOWLISTED_PROFILE,
+        )
+    )
+    registry.register(
+        CheckSpec(
+            check_id="l2.cloud",
+            tier=CheckTier.L2_CLOUD_RUNTIME,
+            handler=lambda _ctx: (
+                l2_calls.append("l2.cloud"),
+                RawCheckOutcome(outcome=CheckOutcome.PASS, summary="ok"),
+            )[1],
+            trust_source=CheckTrustSource.BUILTIN,
+        )
+    )
+
+    batch = TieredCheckExecutor(registry).execute(input_bindings=_sample_binding())
+    assert l2_calls == []
+    assert batch.short_circuited_at_tier == CheckTier.L0_STATIC
+    assert batch.overall_outcome == CheckOutcome.INDETERMINATE
+    l0_res, l2_res = batch.results
+    assert l0_res.outcome == CheckOutcome.INDETERMINATE
+    assert l0_res.failure_class == CheckFailureClass.EXECUTION_ERROR
+    assert "dapi_leak_123" not in json.dumps(l0_res.model_dump(mode="json"))
+    assert l2_res.outcome == CheckOutcome.SKIPPED
+    assert l2_res.failure_class == CheckFailureClass.SHORT_CIRCUITED
+
+
+def test_redaction_preserves_telemetry_token_counters_and_redacts_quoted_secrets() -> None:
+    telemetry_and_secrets = {
+        "token_usage": 1520,
+        "token_count": 400,
+        "token_budget": 10000,
+        "prompt_tokens": 300,
+        "completion_tokens": 100,
+        "input_tokens": 300,
+        "output_tokens": 100,
+        "prompt_token": 50,
+        "token": "raw_secret_token",
+        "auth_token": "auth_secret_val",
+        "access_token": "access_secret_val",
+        "refresh_token": "refresh_secret_val",
+        "api_token": "api_secret_val",
+        "bearer_token": "bearer_secret_val",
+        "session_token": "session_secret_val",
+        "quoted_single": "password='hunter2' secret='top_secret'",
+        "quoted_double": 'api_key="my_quoted_secret" token="tok_quoted_999"',
+    }
+    redacted = redact_payload(telemetry_and_secrets)
+
+    # Telemetry numeric counters must NOT be falsely redacted
+    assert redacted["token_usage"] == 1520
+    assert redacted["token_count"] == 400
+    assert redacted["token_budget"] == 10000
+    assert redacted["prompt_tokens"] == 300
+    assert redacted["completion_tokens"] == 100
+    assert redacted["input_tokens"] == 300
+    assert redacted["output_tokens"] == 100
+    assert redacted["prompt_token"] == 50
+
+    # Real secret keys MUST be redacted
+    for secret_key in (
+        "token",
+        "auth_token",
+        "access_token",
+        "refresh_token",
+        "api_token",
+        "bearer_token",
+        "session_token",
+    ):
+        assert redacted[secret_key] == "[REDACTED]"
+
+    # Quoted inline secrets MUST be redacted
+    assert "hunter2" not in redacted["quoted_single"]
+    assert "top_secret" not in redacted["quoted_single"]
+    assert "my_quoted_secret" not in redacted["quoted_double"]
+    assert "tok_quoted_999" not in redacted["quoted_double"]
+
+
+def test_fingerprint_uses_redacted_pointers_and_bounds_location_and_rule_id() -> None:
+    now = datetime(2026, 12, 20, 4, 0, tzinfo=UTC)
+    r1 = build_check_result(
+        check_id="dq.sql",
+        tier=CheckTier.L2_CLOUD_RUNTIME,
+        outcome=CheckOutcome.FAIL,
+        failure_class=CheckFailureClass.DATA_QUALITY_FAILURE,
+        input_bindings=_sample_binding(),
+        summary="failed",
+        pointers=(
+            FeedbackPointer(
+                location="https://u1:pass1@dbc.example.com/sql?token=dapi11111111",
+                rule_id="rule-Bearer tok_aaa111",
+                hint="check failed",
+            ),
+        ),
+        recorded_at=now,
+        duration_ms=10,
+    )
+    r2 = build_check_result(
+        check_id="dq.sql",
+        tier=CheckTier.L2_CLOUD_RUNTIME,
+        outcome=CheckOutcome.FAIL,
+        failure_class=CheckFailureClass.DATA_QUALITY_FAILURE,
+        input_bindings=_sample_binding(),
+        summary="failed",
+        pointers=(
+            FeedbackPointer(
+                location="https://u2:pass2@dbc.example.com/sql?token=dapi22222222",
+                rule_id="rule-Bearer tok_bbb222",
+                hint="check failed",
+            ),
+        ),
+        recorded_at=now,
+        duration_ms=10,
+    )
+    assert r1.fingerprint == r2.fingerprint
+
+    # Huge location & rule_id must be deterministically truncated by build_check_result
+    # and rejected if constructed unbounded directly on AgentFeedbackSummary
+    huge_loc = "schema[orders]." + ("a" * (MAX_POINTER_LOCATION_CHARS + 100))
+    huge_rule = "RULE-" + ("r" * (MAX_POINTER_RULE_ID_CHARS + 50))
+    bounded = build_check_result(
+        check_id="dq.sql",
+        tier=CheckTier.L1_LOCAL_EXEC,
+        outcome=CheckOutcome.FAIL,
+        failure_class=CheckFailureClass.DATA_QUALITY_FAILURE,
+        input_bindings=_sample_binding(),
+        summary="huge pointer test",
+        pointers=(FeedbackPointer(location=huge_loc, rule_id=huge_rule, hint="fix it"),),
+        recorded_at=now,
+        duration_ms=5,
+    )
+    ptr = bounded.feedback_summary.pointers[0]
+    assert len(ptr.location) <= MAX_POINTER_LOCATION_CHARS
+    assert ptr.location.endswith("...")
+    assert ptr.rule_id is not None
+    assert len(ptr.rule_id) <= MAX_POINTER_RULE_ID_CHARS
+    assert ptr.rule_id.endswith("...")
+
+    with pytest.raises(PydanticValidationError):
+        AgentFeedbackSummary(
+            check_id="dq.sql",
+            outcome=CheckOutcome.FAIL,
+            failure_class=CheckFailureClass.DATA_QUALITY_FAILURE,
+            fingerprint=bounded.fingerprint,
+            summary="direct unbounded",
+            pointers=(FeedbackPointer(location=huge_loc, rule_id=huge_rule, hint="ok"),),
+        )
+
+
+def test_direct_check_result_rejects_unredacted_sensitive_keys_or_secret_patterns() -> None:
+    now = datetime(2026, 12, 20, 4, 0, tzinfo=UTC)
+    clean = build_check_result(
+        check_id="odcs.lint",
+        tier=CheckTier.L0_STATIC,
+        outcome=CheckOutcome.PASS,
+        failure_class=CheckFailureClass.NONE,
+        input_bindings=_sample_binding(),
+        summary="ok",
+        recorded_at=now,
+        duration_ms=1,
+    )
+
+    # Properly redacted sensitive key is allowed
+    redacted_direct = CheckResult(
+        check_id=clean.check_id,
+        tier=clean.tier,
+        outcome=clean.outcome,
+        failure_class=clean.failure_class,
+        fingerprint=clean.fingerprint,
+        input_bindings=clean.input_bindings,
+        evidence={"api_key": "[REDACTED]", "token_usage": 42},
+        feedback_summary=clean.feedback_summary,
+        recorded_at=now,
+        duration_ms=1,
+    )
+    assert redacted_direct.evidence["api_key"] == "[REDACTED]"
+
+    # Unredacted sensitive key or inline secret token must fail closed
+    for bad_evidence in (
+        {"api_key": "plaintext_secret"},
+        {"nested": {"authorization": "Bearer raw_jwt_12345"}},
+        {"note": "leaked dapi9988776655"},
+        {"url": "https://user:pass@dbc.example.com"},
+    ):
+        with pytest.raises(PydanticValidationError):
+            CheckResult(
+                check_id=clean.check_id,
+                tier=clean.tier,
+                outcome=clean.outcome,
+                failure_class=clean.failure_class,
+                fingerprint=clean.fingerprint,
+                input_bindings=clean.input_bindings,
+                evidence=bad_evidence,
+                feedback_summary=clean.feedback_summary,
+                recorded_at=now,
+                duration_ms=1,
+            )
+

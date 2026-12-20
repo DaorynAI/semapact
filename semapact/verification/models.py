@@ -16,7 +16,10 @@ from semapact.verification.redaction import (
     MAX_FEEDBACK_POINTERS,
     MAX_FEEDBACK_SUMMARY_CHARS,
     MAX_POINTER_HINT_CHARS,
+    MAX_POINTER_LOCATION_CHARS,
+    MAX_POINTER_RULE_ID_CHARS,
     contains_forbidden_sample_keys,
+    contains_unredacted_secrets,
     redact_payload,
     redact_text,
 )
@@ -232,6 +235,14 @@ class AgentFeedbackSummary(VerificationModel):
                 f"feedback pointers exceed hard cap ({MAX_FEEDBACK_POINTERS} items)"
             )
         for ptr in value:
+            if len(ptr.location) > MAX_POINTER_LOCATION_CHARS:
+                raise ValueError(
+                    f"feedback pointer location exceeds hard cap ({MAX_POINTER_LOCATION_CHARS} chars)"
+                )
+            if ptr.rule_id is not None and len(ptr.rule_id) > MAX_POINTER_RULE_ID_CHARS:
+                raise ValueError(
+                    f"feedback pointer rule_id exceeds hard cap ({MAX_POINTER_RULE_ID_CHARS} chars)"
+                )
             if len(ptr.hint) > MAX_POINTER_HINT_CHARS:
                 raise ValueError(
                     f"feedback pointer hint exceeds hard cap ({MAX_POINTER_HINT_CHARS} chars)"
@@ -282,10 +293,15 @@ class CheckResult(VerificationModel):
 
     @field_validator("evidence")
     @classmethod
-    def _forbid_raw_samples(cls, value: dict[str, Any]) -> dict[str, Any]:
+    def _validate_redacted_evidence(cls, value: dict[str, Any]) -> dict[str, Any]:
         if contains_forbidden_sample_keys(value):
             raise ValueError(
                 "CheckResult evidence must not contain raw row/sample keys; "
+                "route evidence through build_check_result / redact_payload"
+            )
+        if contains_unredacted_secrets(value):
+            raise ValueError(
+                "CheckResult evidence must not contain unredacted sensitive keys or secrets; "
                 "route evidence through build_check_result / redact_payload"
             )
         return value
@@ -398,28 +414,34 @@ def build_check_result(
     evidence: Mapping[str, Any] | None = None,
 ) -> CheckResult:
     """Construct a redacted, fingerprinted, context-bounded CheckResult."""
-    sorted_pointers = sorted(
-        pointers,
+    # Redact all pointers first so fingerprints stay stable even if dynamic credentials
+    # appeared in raw locations/rule_ids, and apply hard length caps for feedback_summary.
+    redacted_all_pointers = sorted(
+        (
+            FeedbackPointer(
+                location=redact_text(ptr.location, max_chars=MAX_POINTER_LOCATION_CHARS),
+                rule_id=(
+                    redact_text(ptr.rule_id, max_chars=MAX_POINTER_RULE_ID_CHARS)
+                    if ptr.rule_id is not None
+                    else None
+                ),
+                hint=redact_text(ptr.hint, max_chars=MAX_POINTER_HINT_CHARS),
+            )
+            for ptr in pointers
+        ),
         key=lambda p: (p.location, p.rule_id or "", p.hint),
     )
-    sanitized_pointers = tuple(
-        FeedbackPointer(
-            location=redact_text(ptr.location),
-            rule_id=redact_text(ptr.rule_id) if ptr.rule_id is not None else None,
-            hint=redact_text(ptr.hint, max_chars=MAX_POINTER_HINT_CHARS),
-        )
-        for ptr in sorted_pointers[:MAX_FEEDBACK_POINTERS]
-    )
-    truncated_count = max(0, len(sorted_pointers) - MAX_FEEDBACK_POINTERS)
+    sanitized_pointers = tuple(redacted_all_pointers[:MAX_FEEDBACK_POINTERS])
+    truncated_count = max(0, len(redacted_all_pointers) - MAX_FEEDBACK_POINTERS)
 
     fingerprint = compute_check_fingerprint(
         check_id=check_id,
         tier=tier,
         outcome=outcome,
         failure_class=failure_class,
-        locations=[ptr.location for ptr in sorted_pointers],
-        rule_ids=[ptr.rule_id for ptr in sorted_pointers if ptr.rule_id is not None],
-        reason_codes=reason_codes,
+        locations=[ptr.location for ptr in redacted_all_pointers],
+        rule_ids=[ptr.rule_id for ptr in redacted_all_pointers if ptr.rule_id is not None],
+        reason_codes=[redact_text(code) for code in reason_codes],
     )
     redacted_summary = redact_text(summary, max_chars=MAX_FEEDBACK_SUMMARY_CHARS)
     feedback = AgentFeedbackSummary(

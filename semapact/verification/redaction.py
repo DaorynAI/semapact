@@ -14,6 +14,8 @@ from typing import Any
 MAX_FEEDBACK_SUMMARY_CHARS = 512
 MAX_FEEDBACK_POINTERS = 10
 MAX_POINTER_HINT_CHARS = 160
+MAX_POINTER_LOCATION_CHARS = 256
+MAX_POINTER_RULE_ID_CHARS = 128
 
 FORBIDDEN_SAMPLE_KEYS: frozenset[str] = frozenset(
     {
@@ -39,7 +41,24 @@ _SENSITIVE_KEY_TOKENS: tuple[str, ...] = (
     "pat",
     "private_key",
     "secret",
-    "token",
+)
+
+_SENSITIVE_TOKEN_KEYS: frozenset[str] = frozenset(
+    {
+        "access_token",
+        "api_token",
+        "auth_token",
+        "bearer_token",
+        "client_token",
+        "csrf_token",
+        "id_token",
+        "oauth_token",
+        "personal_access_token",
+        "refresh_token",
+        "service_token",
+        "session_token",
+        "token",
+    }
 )
 
 _TRACEBACK_START_RE = re.compile(r"(?im)^\s*Traceback \(most recent call last\):[\s\S]*$")
@@ -53,7 +72,9 @@ _SECRET_TEXT_REPLACEMENTS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bAKIA[0-9A-Z]{16}\b"), "[REDACTED]"),
     (re.compile(r"(https?://)[^/\s@]+@"), r"\1[REDACTED]@"),
     (
-        re.compile(r"(?i)\b(password|passwd|pwd|token|secret|api_key|apikey)\s*=\s*[^;\s&,'\"]+"),
+        re.compile(
+            r"(?i)\b(password|passwd|pwd|token|secret|api_key|apikey)\s*=\s*(?:'[^']*'|\"[^\"]*\"|[^;\s&,'\"]+)"
+        ),
         r"\1=[REDACTED]",
     ),
 )
@@ -80,10 +101,31 @@ def contains_forbidden_sample_keys(payload: Any) -> bool:
 
 def _is_sensitive_key(key: str) -> bool:
     normalized = key.strip().casefold().replace("-", "_")
+    if normalized in _SENSITIVE_TOKEN_KEYS or any(
+        normalized.endswith(f"_{tok}") for tok in _SENSITIVE_TOKEN_KEYS if tok != "token"
+    ):
+        return True
     return any(
         normalized == token or normalized.endswith(f"_{token}") or normalized.startswith(f"{token}_")
         for token in _SENSITIVE_KEY_TOKENS
     )
+
+
+def contains_unredacted_secrets(payload: Any) -> bool:
+    """Return True if a payload contains unredacted sensitive keys or inline secret patterns."""
+    if isinstance(payload, Mapping):
+        for key, value in payload.items():
+            if _is_sensitive_key(str(key)) and value is not None and value != "[REDACTED]":
+                return True
+            if contains_unredacted_secrets(value):
+                return True
+        return False
+    if isinstance(payload, (list, tuple)):
+        return any(contains_unredacted_secrets(item) for item in payload)
+    if isinstance(payload, str):
+        normalized = " ".join(payload.split())
+        return redact_text(payload) != normalized
+    return False
 
 
 def redact_text(text: str, *, max_chars: int | None = None) -> str:

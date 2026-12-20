@@ -166,6 +166,20 @@ class TieredCheckExecutor:
                 raise TypeError(
                     f"Check handler '{spec.check_id}' must return RawCheckOutcome"
                 )
+            elapsed_ms = max(0, int((time.monotonic() - started) * 1000))
+            return build_check_result(
+                check_id=spec.check_id,
+                tier=spec.tier,
+                outcome=raw.outcome,
+                failure_class=raw.failure_class,
+                input_bindings=input_bindings,
+                summary=raw.summary,
+                pointers=raw.pointers,
+                reason_codes=raw.reason_codes,
+                evidence=raw.evidence,
+                recorded_at=self._clock().astimezone(timezone.utc),
+                duration_ms=elapsed_ms,
+            )
         except Exception as exc:
             elapsed_ms = max(0, int((time.monotonic() - started) * 1000))
             return build_check_result(
@@ -182,21 +196,6 @@ class TieredCheckExecutor:
                 recorded_at=self._clock().astimezone(timezone.utc),
                 duration_ms=elapsed_ms,
             )
-
-        elapsed_ms = max(0, int((time.monotonic() - started) * 1000))
-        return build_check_result(
-            check_id=spec.check_id,
-            tier=spec.tier,
-            outcome=raw.outcome,
-            failure_class=raw.failure_class,
-            input_bindings=input_bindings,
-            summary=raw.summary,
-            pointers=raw.pointers,
-            reason_codes=raw.reason_codes,
-            evidence=raw.evidence,
-            recorded_at=self._clock().astimezone(timezone.utc),
-            duration_ms=elapsed_ms,
-        )
 
 
 def _resolve_overall_outcome(results: Sequence[CheckResult]) -> CheckOutcome:

@@ -30,6 +30,19 @@ CREATE TABLE IF NOT EXISTS check_results (
 """
 
 
+_CHECK_RESULTS_INDEXES: tuple[str, ...] = (
+    "CREATE INDEX IF NOT EXISTS idx_check_results_run_id ON check_results (run_id)",
+    "CREATE INDEX IF NOT EXISTS idx_check_results_evaluation_id ON check_results (evaluation_id)",
+    "CREATE INDEX IF NOT EXISTS idx_check_results_contract_id ON check_results (contract_id)",
+)
+
+
+def _ensure_check_results_schema(connection: sqlite3.Connection) -> None:
+    connection.execute(_CHECK_RESULTS_DDL)
+    for index_ddl in _CHECK_RESULTS_INDEXES:
+        connection.execute(index_ddl)
+
+
 class SQLiteOperationalHistorySink:
     """Persist high-frequency operational telemetry without touching Git history."""
 
@@ -100,7 +113,7 @@ class SQLiteOperationalHistorySink:
             return
         self._path.parent.mkdir(parents=True, exist_ok=True)
         with sqlite3.connect(self._path) as connection:
-            connection.execute(_CHECK_RESULTS_DDL)
+            _ensure_check_results_schema(connection)
             for record in records:
                 payload = canonical_compact_json(record.model_dump(mode="json"))
                 existing = connection.execute(
@@ -173,7 +186,7 @@ class SQLiteOperationalHistorySink:
         where_sql = f" WHERE {' AND '.join(clauses)}" if clauses else ""
         query = f"SELECT payload_json FROM check_results{where_sql} ORDER BY seq ASC"  # noqa: S608
         with sqlite3.connect(self._path) as connection:
-            connection.execute(_CHECK_RESULTS_DDL)
+            _ensure_check_results_schema(connection)
             rows = connection.execute(query, params).fetchall()
         return tuple(
             OperationalCheckRecord.model_validate_json(row[0]) for row in rows
