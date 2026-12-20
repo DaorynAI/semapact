@@ -86,7 +86,12 @@ class SqlSchemaMapper(SchemaMapper):
             schema_=[desired],
             servers=[],
         )
-        ddl = to_sql_ddl(contract, server_type=self.server_type)
+        try:
+            ddl = to_sql_ddl(contract, server_type=self.server_type)
+        except ValueError as exc:
+            raise ValidationError(
+                f"Unsupported {self.dialect} physicalType or identifier for asset '{asset_identity}': {exc}"
+            ) from exc
         return parse_sql_target_asset(
             ddl,
             asset_identity=asset_identity,
