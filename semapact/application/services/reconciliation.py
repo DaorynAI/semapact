@@ -10,6 +10,7 @@ from semapact.platforms.runtime_registry import (
     resolve_runtime_location,
 )
 from semapact.reconciliation import (
+    SystemColumnExclusionPolicy,
     classify_reconciliation_status,
     reconcile_governed_contract,
     runtime_asset_specs_from_contract,
@@ -35,6 +36,7 @@ class ReconciliationService:
         server_name: str | None = None,
         fallback_platform: str | None = None,
         fallback_runtime_target: str | None = None,
+        system_column_exclusions: SystemColumnExclusionPolicy | None = None,
     ) -> RuntimeReconciliation:
         """Reconcile one governed data product against its resolved runtime location."""
         contract = self._contract_loader.load(contract_path)
@@ -59,6 +61,7 @@ class ReconciliationService:
             contract,
             observation,
             asset_bindings=bindings,
+            system_column_exclusions=system_column_exclusions,
         )
         return RuntimeReconciliation(
             platform=provider.key,

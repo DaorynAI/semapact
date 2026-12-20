@@ -12,6 +12,7 @@ from enum import Enum
 
 from pydantic import BaseModel, ConfigDict
 
+from semapact.reconciliation.system_columns import ExcludedSystemColumn
 from semapact.schema import SchemaDifferenceType, SchemaSubject
 
 
@@ -59,6 +60,7 @@ class ReconciliationResult(ReconciliationModel):
     observation_fingerprint: str
     differences: tuple[ReconciliationDifference, ...] = ()
     unverified_paths: tuple[str, ...] = ()
+    excluded_system_columns: tuple[ExcludedSystemColumn, ...] = ()
 
     @property
     def has_differences(self) -> bool:
@@ -73,8 +75,11 @@ class ReconciliationResult(ReconciliationModel):
 
 def serialize_reconciliation_result(result: ReconciliationResult) -> str:
     """Serialize a reconciliation result deterministically for machine use."""
+    payload = result.model_dump(mode="json")
+    if not result.excluded_system_columns:
+        payload.pop("excluded_system_columns", None)
     return json.dumps(
-        result.model_dump(mode="json"),
+        payload,
         ensure_ascii=False,
         separators=(",", ":"),
         sort_keys=True,

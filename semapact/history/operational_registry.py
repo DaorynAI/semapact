@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
-from semapact.history.operational import OperationalHistorySink
+from semapact.history.operational import (
+    OperationalCheckHistoryStore,
+    OperationalHistorySink,
+)
 
 
 def create_operational_history_sink(
@@ -31,4 +34,25 @@ def create_operational_history_sink(
 
     raise ValueError(
         "Unsupported operational history URI. Use sqlite:///... or delta:///..."
+    )
+
+
+def create_operational_check_history_store(
+    uri: str | None,
+) -> OperationalCheckHistoryStore | None:
+    """Create a configured operational check history store, or disable when omitted."""
+    if uri is None or not uri.strip():
+        return None
+    cleaned = uri.strip()
+
+    if cleaned.startswith("sqlite:///"):
+        from semapact.platforms.sqlite import SQLiteOperationalHistorySink
+
+        path = cleaned.removeprefix("sqlite:///")
+        if not path:
+            raise ValueError("SQLite operational check history URI requires a path")
+        return SQLiteOperationalHistorySink(path)
+
+    raise ValueError(
+        "Unsupported operational check history URI. Use sqlite:///..."
     )

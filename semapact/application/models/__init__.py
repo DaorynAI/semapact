@@ -28,6 +28,7 @@ from semapact.application.models.validation import (
     FileValidationResult,
     RepositoryValidationResult,
 )
+from semapact.application.models.verification import VerificationReport
 
 __all__ = [
     "BrokenHistoryReference",
@@ -49,4 +50,5 @@ __all__ = [
     "ReleasePlanningResult",
     "RepositoryValidationResult",
     "RuntimeReconciliation",
+    "VerificationReport",
 ]
