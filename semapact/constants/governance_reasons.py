@@ -35,6 +35,7 @@ class GovernanceReasonCode(str, Enum):
     DECIMAL_SCALE_REDUCED = "DECIMAL_SCALE_REDUCED"
     REQUIRED_TIGHTENED = "REQUIRED_TIGHTENED"
     REQUIRED_RELAXED = "REQUIRED_RELAXED"
+    PRIMARY_KEY_TIGHTENED = "PRIMARY_KEY_TIGHTENED"
     PRIMARY_KEY_MUTATED = "PRIMARY_KEY_MUTATED"
     ENUM_VALUES_REMOVED = "ENUM_VALUES_REMOVED"
     ENUM_CONSTRAINT_DROPPED = "ENUM_CONSTRAINT_DROPPED"
@@ -102,9 +103,13 @@ _GOVERNANCE_REASON_REGISTRY = {
         GovernanceSeverity.WARNING,
         "A governed property was relaxed from required to optional (weakening consumer guarantee).",
     ),
+    GovernanceReasonCode.PRIMARY_KEY_TIGHTENED: GovernanceReasonDefinition(
+        GovernanceSeverity.WARNING,
+        "An initial primary key constraint was declared on a governed schema without an active primary key.",
+    ),
     GovernanceReasonCode.PRIMARY_KEY_MUTATED: GovernanceReasonDefinition(
         GovernanceSeverity.WARNING,
-        "A governed property's primary key membership or position was mutated.",
+        "An existing governed primary key's membership or position was mutated.",
     ),
     GovernanceReasonCode.ENUM_VALUES_REMOVED: GovernanceReasonDefinition(
         GovernanceSeverity.WARNING,

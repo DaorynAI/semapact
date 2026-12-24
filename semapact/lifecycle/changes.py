@@ -649,6 +649,8 @@ def _compare_properties(
         )
 
     # Matching properties
+    base_sole_pk = _sole_primary_key_name(base_props)
+    cand_sole_pk = _sole_primary_key_name(cand_props)
     for prop_key in sorted(set(base_index) & set(cand_index)):
         base_prop = base_index[prop_key]
         cand_prop = cand_index[prop_key]
@@ -662,6 +664,8 @@ def _compare_properties(
                 prop_path=prop_path,
                 base_prop=base_prop,
                 cand_prop=cand_prop,
+                base_is_sole_pk=base_sole_pk == prop_name,
+                cand_is_sole_pk=cand_sole_pk == prop_name,
             )
         )
 
@@ -675,6 +679,8 @@ def _compare_single_property_direct(
     prop_path: str,
     base_prop: SchemaProperty,
     cand_prop: SchemaProperty,
+    base_is_sole_pk: bool = False,
+    cand_is_sole_pk: bool = False,
 ) -> list[GovernanceChange]:
     changes: list[GovernanceChange] = []
     base_is_dep = is_explicitly_deprecated(base_prop)
@@ -701,6 +707,29 @@ def _compare_single_property_direct(
     for field_name in sorted(ODCS_PROPERTY_STRUCTURAL_FIELDS):
         b_val = getattr(base_prop, field_name, None)
         c_val = getattr(cand_prop, field_name, None)
+        if field_name == "primaryKeyPosition":
+            b_norm = normalize_primary_key_position(
+                b_val,
+                is_sole_primary_key=base_is_sole_pk,
+            )
+            c_norm = normalize_primary_key_position(
+                c_val,
+                is_sole_primary_key=cand_is_sole_pk,
+            )
+            if b_norm != c_norm:
+                changes.append(
+                    GovernanceChange(
+                        change_type=GovernanceChangeType.MODIFY,
+                        entity_type=GovernanceEntityType.PROPERTY,
+                        identity=prop_ident,
+                        path=f"{prop_path}.{field_name}",
+                        field=field_name,
+                        before=b_norm,
+                        after=c_norm,
+                        domain=GovernanceChangeDomain.STRUCTURE,
+                    )
+                )
+            continue
         if _to_json_compatible(b_val) != _to_json_compatible(c_val):
             changes.append(
                 GovernanceChange(
@@ -1176,3 +1205,31 @@ def _enum_values(prop: SchemaProperty) -> set[str]:
             if isinstance(values, list):
                 return _extract_enum_value_strings(values)
     return set()
+
+
+def normalize_primary_key_position(
+    value: Any,
+    *,
+    is_sole_primary_key: bool = False,
+) -> JsonValue:
+    """Normalize ODCS primaryKeyPosition sentinels (None / <=0) and sole-PK implicit position 1."""
+    if value is None:
+        return 1 if is_sole_primary_key else None
+    if isinstance(value, int) and not isinstance(value, bool):
+        if value <= 0:
+            return 1 if is_sole_primary_key else None
+        return value
+    return _to_json_compatible(value)
+
+
+def _sole_primary_key_name(props: list[SchemaProperty]) -> str | None:
+    """Return normalized property name iff exactly one property in the scope declares a PK."""
+    pk_names: list[str] = []
+    for prop in props:
+        pos = getattr(prop, "primaryKeyPosition", None)
+        has_positive_pos = isinstance(pos, int) and not isinstance(pos, bool) and pos > 0
+        if bool(getattr(prop, "primaryKey", False)) or has_positive_pos:
+            name = normalize_identity_name(prop.name or "")
+            if name:
+                pk_names.append(name)
+    return pk_names[0] if len(pk_names) == 1 else None
