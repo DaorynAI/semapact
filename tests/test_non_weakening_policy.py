@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from open_data_contract_standard.model import (
+    CustomProperty,
     DataQuality,
     OpenDataContractStandard,
     SchemaObject,
@@ -155,3 +156,187 @@ def test_upstream_enum_evidence_routes_verified_to_review_and_blocks_hallucinate
     assert fake_decision.policy.evidence_violation is True
     assert fake_decision.policy.non_weakening_violation is True
     assert GovernanceReasonCode.UNSUBSTANTIATED_ENUM_EXPANSION in {r.code for r in fake_decision.reasons}
+
+
+def test_unset_pk_sentinel_and_sole_pk_position_normalization_are_allow() -> None:
+    base = OpenDataContractStandard(
+        apiVersion="v3.1.0",
+        kind="DataContract",
+        id="pk-norm-contract",
+        name="pk_norm_contract",
+        version="1.0.0",
+        status="active",
+        schema=[
+            SchemaObject(
+                name="fct_inventory",
+                physicalName="main.fct_inventory",
+                properties=[
+                    SchemaProperty(
+                        name="inventory_id",
+                        logicalType="string",
+                        required=True,
+                        primaryKey=True,
+                        primaryKeyPosition=None,
+                    ),
+                    SchemaProperty(
+                        name="qty",
+                        logicalType="integer",
+                        required=False,
+                        primaryKey=False,
+                        primaryKeyPosition=None,
+                    ),
+                ],
+            )
+        ],
+    )
+
+    normalized = base.model_copy(deep=True)
+    assert normalized.schema_ is not None and normalized.schema_[0].properties is not None
+    # Explicit position 1 on existing sole PK + unset sentinel None -> -1 on non-PK column
+    normalized.schema_[0].properties[0].primaryKeyPosition = 1
+    normalized.schema_[0].properties[1].primaryKeyPosition = -1
+
+    dec = evaluate_governance_decision(base, normalized)
+    assert dec.decision == DecisionResult.ALLOW
+    assert dec.breaking is False
+    assert dec.required_version_bump == "none"
+    assert dec.policy.non_weakening_violation is False
+    assert dec.changes == ()
+
+
+def test_initial_pk_tightening_is_breaking_major_without_weakening_and_mutations_are_weakening() -> None:
+    base = OpenDataContractStandard(
+        apiVersion="v3.1.0",
+        kind="DataContract",
+        id="pk-tighten-contract",
+        name="pk_tighten_contract",
+        version="1.0.0",
+        status="active",
+        schema=[
+            SchemaObject(
+                name="fct_inventory",
+                physicalName="main.fct_inventory",
+                properties=[
+                    SchemaProperty(
+                        name="inventory_id",
+                        logicalType="string",
+                        required=True,
+                        primaryKey=False,
+                        primaryKeyPosition=None,
+                    ),
+                    SchemaProperty(
+                        name="qty",
+                        logicalType="integer",
+                        required=False,
+                        primaryKey=False,
+                        primaryKeyPosition=None,
+                    ),
+                ],
+            )
+        ],
+    )
+
+    # 1. Declaring an initial PK on an active table without a baseline PK -> breaking tightening
+    #    (major + REVIEW for producer/duplicate risk, but non_weakening_violation=False)
+    tightened = base.model_copy(deep=True)
+    assert tightened.schema_ is not None and tightened.schema_[0].properties is not None
+    tightened.schema_[0].properties[0].primaryKey = True
+    tightened.schema_[0].properties[0].primaryKeyPosition = 1
+    # Also normalize unset sentinel None -> -1 on non-PK column
+    tightened.schema_[0].properties[1].primaryKeyPosition = -1
+
+    dec_tighten = evaluate_governance_decision(base, tightened)
+    assert dec_tighten.decision == DecisionResult.REVIEW
+    assert dec_tighten.breaking is True
+    assert dec_tighten.required_version_bump == "major"
+    assert dec_tighten.policy.non_weakening_violation is False
+    tighten_codes = {r.code for r in dec_tighten.reasons}
+    assert GovernanceReasonCode.PRIMARY_KEY_TIGHTENED in tighten_codes
+    assert GovernanceReasonCode.PRIMARY_KEY_MUTATED not in tighten_codes
+
+    # 2. Widening an EXISTING PK (adding a 2nd column to existing PK) weakens uniqueness -> PRIMARY_KEY_MUTATED
+    widened = tightened.model_copy(deep=True)
+    assert widened.schema_ is not None and widened.schema_[0].properties is not None
+    widened.schema_[0].properties[1].primaryKey = True
+    widened.schema_[0].properties[1].primaryKeyPosition = 2
+
+    dec_widen = evaluate_governance_decision(tightened, widened)
+    assert dec_widen.decision == DecisionResult.REVIEW
+    assert dec_widen.breaking is True
+    assert dec_widen.required_version_bump == "major"
+    assert dec_widen.policy.non_weakening_violation is True
+    assert GovernanceReasonCode.PRIMARY_KEY_MUTATED in {r.code for r in dec_widen.reasons}
+
+    # 3. Reordering an EXISTING PK position -> PRIMARY_KEY_MUTATED
+    reordered = widened.model_copy(deep=True)
+    assert reordered.schema_ is not None and reordered.schema_[0].properties is not None
+    reordered.schema_[0].properties[0].primaryKeyPosition = 2
+    reordered.schema_[0].properties[1].primaryKeyPosition = 1
+
+    dec_reorder = evaluate_governance_decision(widened, reordered)
+    assert dec_reorder.decision == DecisionResult.REVIEW
+    assert dec_reorder.breaking is True
+    assert dec_reorder.required_version_bump == "major"
+    assert dec_reorder.policy.non_weakening_violation is True
+    assert GovernanceReasonCode.PRIMARY_KEY_MUTATED in {r.code for r in dec_reorder.reasons}
+
+    # 4. Inconsistent PK declaration (setting primaryKeyPosition=1 while primaryKey=False) -> PRIMARY_KEY_MUTATED
+    inconsistent = base.model_copy(deep=True)
+    assert inconsistent.schema_ is not None and inconsistent.schema_[0].properties is not None
+    inconsistent.schema_[0].properties[0].primaryKeyPosition = 1
+
+    dec_inconsistent = evaluate_governance_decision(base, inconsistent)
+    assert dec_inconsistent.decision == DecisionResult.REVIEW
+    assert dec_inconsistent.breaking is True
+    assert dec_inconsistent.policy.non_weakening_violation is True
+    assert GovernanceReasonCode.PRIMARY_KEY_MUTATED in {r.code for r in dec_inconsistent.reasons}
+
+
+def test_deprecated_legacy_pk_does_not_block_initial_active_pk_tightening() -> None:
+    base = OpenDataContractStandard(
+        apiVersion="v3.1.0",
+        kind="DataContract",
+        id="pk-dep-contract",
+        name="pk_dep_contract",
+        version="1.0.0",
+        status="active",
+        schema=[
+            SchemaObject(
+                name="fct_inventory",
+                physicalName="main.fct_inventory",
+                properties=[
+                    SchemaProperty(
+                        name="legacy_id",
+                        logicalType="string",
+                        required=True,
+                        primaryKey=True,
+                        primaryKeyPosition=1,
+                        customProperties=[
+                            CustomProperty(property="lifecycleStatus", value="deprecated")
+                        ],
+                    ),
+                    SchemaProperty(
+                        name="inventory_id",
+                        logicalType="string",
+                        required=True,
+                        primaryKey=False,
+                        primaryKeyPosition=None,
+                    ),
+                ],
+            )
+        ],
+    )
+
+    candidate = base.model_copy(deep=True)
+    assert candidate.schema_ is not None and candidate.schema_[0].properties is not None
+    candidate.schema_[0].properties[1].primaryKey = True
+    candidate.schema_[0].properties[1].primaryKeyPosition = 1
+
+    dec = evaluate_governance_decision(base, candidate)
+    assert dec.decision == DecisionResult.REVIEW
+    assert dec.breaking is True
+    assert dec.required_version_bump == "major"
+    assert dec.policy.non_weakening_violation is False
+    codes = {r.code for r in dec.reasons}
+    assert GovernanceReasonCode.PRIMARY_KEY_TIGHTENED in codes
+    assert GovernanceReasonCode.PRIMARY_KEY_MUTATED not in codes

@@ -26,6 +26,7 @@ from semapact.lifecycle.identity import (
     validate_contract_identities,
 )
 from semapact.lifecycle.status import (
+    LifecycleStatus,
     is_active_contract,
     participates_in_breaking_checks,
     resolve_property_lifecycle,
@@ -89,6 +90,7 @@ def evaluate_merge_policy(
 
     base_is_active = is_active_contract(base_contract)
     base_schema_index = build_schema_index(base_contract) if base_is_active else {}
+    cand_schema_index = build_schema_index(merged_contract) if base_is_active else {}
 
     for change in canonical_changes:
         change_breaks: list[BreakingChange] = []
@@ -234,24 +236,63 @@ def evaluate_merge_policy(
                                             change_breaks.append(brk)
                                             change_reasons.append(brk.code)
                                     elif change.field == "primaryKey":
-                                        if bool(change.before) != bool(change.after):
-                                            non_weakening_violation = True
-                                            brk = BreakingChange(
-                                                code=GovernanceReasonCode.PRIMARY_KEY_MUTATED,
-                                                path=change.path,
-                                                message=f"Primary key attribute '{change.field}' mutated from {change.before!r} to {change.after!r}",
+                                        before_pk = bool(change.before)
+                                        after_pk = bool(change.after)
+                                        if before_pk != after_pk:
+                                            base_has_pk = _schema_has_active_primary_key(
+                                                base_schema,
+                                                schema_status=schema_status,
                                             )
-                                            change_breaks.append(brk)
-                                            change_reasons.append(brk.code)
+                                            if base_has_pk or before_pk:
+                                                non_weakening_violation = True
+                                                brk = BreakingChange(
+                                                    code=GovernanceReasonCode.PRIMARY_KEY_MUTATED,
+                                                    path=change.path,
+                                                    message=f"Primary key attribute '{change.field}' mutated from {change.before!r} to {change.after!r}",
+                                                )
+                                                change_breaks.append(brk)
+                                                change_reasons.append(brk.code)
+                                            else:
+                                                brk = BreakingChange(
+                                                    code=GovernanceReasonCode.PRIMARY_KEY_TIGHTENED,
+                                                    path=change.path,
+                                                    message=f"Initial primary key declared on '{change.path}' (tightening; existing data may violate uniqueness)",
+                                                )
+                                                change_breaks.append(brk)
+                                                change_reasons.append(brk.code)
                                     elif change.field == "primaryKeyPosition":
-                                        non_weakening_violation = True
-                                        brk = BreakingChange(
-                                            code=GovernanceReasonCode.PRIMARY_KEY_MUTATED,
-                                            path=change.path,
-                                            message=f"Primary key attribute '{change.field}' mutated from {change.before!r} to {change.after!r}",
-                                        )
-                                        change_breaks.append(brk)
-                                        change_reasons.append(brk.code)
+                                        before_unset = _is_unset_pk_position(change.before)
+                                        after_unset = _is_unset_pk_position(change.after)
+                                        if before_unset and after_unset:
+                                            pass
+                                        else:
+                                            base_has_pk = _schema_has_active_primary_key(
+                                                base_schema,
+                                                schema_status=schema_status,
+                                            )
+                                            cand_schema = cand_schema_index.get(schema_id)
+                                            cand_props = (
+                                                build_property_index(schema_id, cand_schema.properties or [])
+                                                if cand_schema is not None
+                                                else {}
+                                            )
+                                            cand_prop = cand_props.get((schema_id, prop_name))
+                                            cand_declares_pk = bool(getattr(cand_prop, "primaryKey", False))
+                                            is_initial_pk_tightening = (
+                                                not base_has_pk
+                                                and before_unset
+                                                and not after_unset
+                                                and cand_declares_pk
+                                            )
+                                            if not is_initial_pk_tightening:
+                                                non_weakening_violation = True
+                                                brk = BreakingChange(
+                                                    code=GovernanceReasonCode.PRIMARY_KEY_MUTATED,
+                                                    path=change.path,
+                                                    message=f"Primary key attribute '{change.field}' mutated from {change.before!r} to {change.after!r}",
+                                                )
+                                                change_breaks.append(brk)
+                                                change_reasons.append(brk.code)
                                     elif change.field == "enum":
                                         base_set = set(change.before) if isinstance(change.before, (list, tuple)) else set()
                                         cand_set = set(change.after) if isinstance(change.after, (list, tuple)) else set()
@@ -465,3 +506,29 @@ def _type_width(physical_type: str) -> int | None:
         return int(binary_match.group(1))
 
     return None
+
+
+def _is_unset_pk_position(value: Any) -> bool:
+    """Return True for ODCS sentinel values representing 'not a primary key position' (None or <= 0)."""
+    if value is None:
+        return True
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value <= 0
+    return False
+
+
+def _schema_has_active_primary_key(
+    schema_obj: Any,
+    *,
+    schema_status: LifecycleStatus,
+) -> bool:
+    """Return True iff the schema object declares at least one active-scope primary-key property."""
+    for prop in getattr(schema_obj, "properties", None) or []:
+        prop_status = resolve_property_lifecycle(prop, parent_lifecycle=schema_status)
+        if not participates_in_breaking_checks(prop_status):
+            continue
+        if bool(getattr(prop, "primaryKey", False)):
+            return True
+        if not _is_unset_pk_position(getattr(prop, "primaryKeyPosition", None)):
+            return True
+    return False

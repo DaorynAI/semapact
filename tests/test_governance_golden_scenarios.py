@@ -518,6 +518,7 @@ def test_all_producible_p0_reason_codes_covered() -> None:
     deferred_codes = {
         GovernanceReasonCode.ENUM_VALUES_REMOVED,
         GovernanceReasonCode.REQUIRED_RELAXED,
+        GovernanceReasonCode.PRIMARY_KEY_TIGHTENED,
         GovernanceReasonCode.PRIMARY_KEY_MUTATED,
         GovernanceReasonCode.ENUM_CONSTRAINT_DROPPED,
         GovernanceReasonCode.ENUM_VALUES_ADDED,
