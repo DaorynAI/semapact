@@ -39,6 +39,7 @@ from semapact.lifecycle.status import (
     lifecycle_from_custom_properties,
     normalize_status,
     participates_in_breaking_checks,
+    prepare_contract_for_formal_release,
     resolve_contract_lifecycle,
     resolve_declared_entity_lifecycle,
     resolve_property_lifecycle,
@@ -57,6 +58,7 @@ __all__ = [
     "is_active_contract",
     "is_retired_contract",
     "participates_in_breaking_checks",
+    "prepare_contract_for_formal_release",
     "is_explicitly_deprecated",
     "schema_items",
 

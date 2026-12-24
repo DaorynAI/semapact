@@ -1,0 +1,428 @@
+"""Unified CLI adapter for `semapact check list` and `semapact check run`.
+
+Executes standalone single checks or tiered workflow check batches through the
+exact same `build_builtin_check_registry` + `VerificationService` +
+`TieredCheckExecutor` path.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Literal, cast
+
+from pydantic import ValidationError as PydanticValidationError
+
+from semapact.application.models.release import ReleaseBundle
+from semapact.application.models.verification import BuiltinCheckInputs
+from semapact.application.services.builtin_checks import build_builtin_check_registry
+from semapact.application.services.verification import VerificationService
+from semapact.approval import ApprovalRecord
+from semapact.contractops import ContractRelease
+from semapact.core.loader import ContractLoader
+from semapact.exceptions import ValidationError
+from semapact.governance import ProdDeploymentEvidence
+from semapact.history.operational_registry import create_operational_check_history_store
+from semapact.interfaces.outcomes import ProcessOutcome, outcome_from_check_batch
+from semapact.reconciliation import (
+    RuntimeDriftStatus,
+    SystemColumnExclusionPolicy,
+    SystemColumnRule,
+)
+from semapact.verification import (
+    CheckExecutionBatch,
+    CheckInputBinding,
+    CheckTier,
+    DataContractDQConfig,
+)
+
+
+@dataclass(frozen=True, slots=True)
+class CheckCommandResult:
+    """Rendered CLI output plus its standardized semantic process outcome."""
+
+    output: str
+    outcome: ProcessOutcome
+
+
+def run_check_list(args: argparse.Namespace) -> CheckCommandResult:
+    """List all trusted built-in verification checks in deterministic tier order."""
+    raw_tier = getattr(args, "tier", None)
+    tier_filter: CheckTier | None = None
+    if raw_tier:
+        try:
+            tier_filter = CheckTier(str(raw_tier).strip())
+        except ValueError as exc:
+            raise ValidationError(f"Unsupported check tier: {raw_tier!r}") from exc
+
+    registry = build_builtin_check_registry()
+    specs = registry.list_checks(tier=tier_filter)
+
+    output_format = str(getattr(args, "output", "text") or "text")
+    if output_format == "json":
+        payload = {
+            "checks": [
+                {
+                    "check_id": spec.check_id,
+                    "tier": spec.tier.value,
+                    "trust_source": spec.trust_source.value,
+                    "hard_gate": spec.hard_gate,
+                    "description": spec.description,
+                }
+                for spec in specs
+            ]
+        }
+        rendered = json.dumps(payload, indent=2, ensure_ascii=False, sort_keys=True)
+    else:
+        lines = ["Built-in verification checks:"]
+        for spec in specs:
+            lines.append(
+                f"  - {spec.check_id} [{spec.tier.value}] ({spec.trust_source.value}) - {spec.description}"
+            )
+        rendered = "\n".join(lines)
+
+    return CheckCommandResult(output=rendered, outcome=ProcessOutcome.SUCCESS)
+
+
+def run_check_run(args: argparse.Namespace) -> CheckCommandResult:
+    """Execute one or more built-in independent checks through VerificationService."""
+    requested_checks = tuple(getattr(args, "check", None) or ())
+    run_all = bool(getattr(args, "all", False))
+    if run_all and requested_checks:
+        raise ValidationError("--all is mutually exclusive with --check")
+    if not run_all and not requested_checks:
+        raise ValidationError("Specify at least one --check <id> or pass --all")
+
+    check_ids = None if run_all else requested_checks
+
+    loader = ContractLoader(
+        runtime_context=getattr(args, "runtime_context", "auto") or "auto"
+    )
+    candidate_path = getattr(args, "candidate", None)
+    base_path = getattr(args, "base", None)
+    main_base_path = getattr(args, "main_base", None)
+
+    candidate_contract = loader.load(candidate_path) if candidate_path else None
+    base_contract = loader.load(base_path) if base_path else None
+    main_contract = loader.load(main_base_path) if main_base_path else None
+
+    bundle = (
+        _load_json_model(args.bundle, ReleaseBundle)
+        if getattr(args, "bundle", None)
+        else None
+    )
+    approval = (
+        _load_json_model(args.approval, ApprovalRecord)
+        if getattr(args, "approval", None)
+        else None
+    )
+
+    repository_root = getattr(args, "repository_root", None)
+    approval_repo = None
+    if repository_root:
+        from semapact.platforms.git import GitWorkingTreeHistoryRepository
+
+        approval_repo = GitWorkingTreeHistoryRepository(repository_root)
+
+    contract_id = _resolve_contract_id(
+        explicit=getattr(args, "contract_id", None),
+        candidate_contract=candidate_contract,
+        bundle=bundle,
+    )
+
+    # Resolve prior Prod ContractRelease (explicit artifact or ledger query)
+    prior_prod_release: ContractRelease | None = None
+    prod_history_verified_empty = False
+    prod_baseline_error: str | None = None
+    prod_release_path = getattr(args, "prod_release", None)
+    if prod_release_path:
+        prior_prod_release = _load_json_model(prod_release_path, ContractRelease)
+    elif approval_repo is not None and (
+        run_all or (check_ids is not None and "governance.dual_baseline" in check_ids)
+    ):
+        try:
+            releases = approval_repo.list_contract_releases(contract_id)
+            if releases:
+                prior_prod_release = releases[-1]
+            else:
+                prod_history_verified_empty = True
+        except Exception as exc:
+            prod_baseline_error = str(exc)
+
+    prod_deployment_evidence = _build_prod_deployment_evidence(
+        args=args,
+        prior_prod_release=prior_prod_release,
+    )
+
+    # Readiness wiring (lazy import of platform probes only if runtime.readiness is selected)
+    readiness_service = None
+    readiness_platform = getattr(args, "platform", None)
+    readiness_runtime_target = getattr(args, "runtime", None)
+    if candidate_contract is not None and (
+        run_all or (check_ids is not None and "runtime.readiness" in check_ids)
+    ):
+        readiness_service, readiness_platform, readiness_runtime_target = (
+            _build_readiness_service(
+                args=args,
+                candidate_contract=candidate_contract,
+            )
+        )
+
+    system_column_exclusions = _build_system_column_exclusions(
+        tuple(getattr(args, "system_column", None) or ())
+    )
+    dq_config = _build_dq_config(args)
+
+    inputs = BuiltinCheckInputs(
+        candidate_contract=candidate_contract,
+        candidate_contract_path=candidate_path,
+        base_contract=base_contract,
+        base_contract_path=base_path,
+        strict_block_on_review=bool(getattr(args, "strict_block_on_review", False)),
+        main_contract=main_contract,
+        main_revision_ref=getattr(args, "main_revision_ref", None),
+        prior_prod_release=prior_prod_release,
+        prod_deployment_evidence=prod_deployment_evidence,
+        initial_release=bool(getattr(args, "initial_release", False)),
+        prod_history_verified_empty=prod_history_verified_empty,
+        prod_baseline_error=prod_baseline_error,
+        freshness_main_revision_ref=getattr(args, "freshness_main_revision_ref", None),
+        freshness_prod_release_id=getattr(args, "freshness_prod_release_id", None),
+        freshness_prod_revision_ref=getattr(args, "freshness_prod_revision_ref", None),
+        release_bundle=bundle,
+        approval_record=approval,
+        approval_repository=approval_repo,
+        readiness_service=readiness_service,
+        readiness_platform=readiness_platform,
+        readiness_runtime_target=readiness_runtime_target,
+        reconcile_server_name=getattr(args, "server", None),
+        reconcile_fallback_platform=getattr(args, "platform", None),
+        reconcile_fallback_runtime_target=getattr(args, "runtime", None),
+        system_column_exclusions=system_column_exclusions,
+        dq_config=dq_config,
+    )
+
+    candidate_rev = getattr(args, "candidate_revision_ref", None) or (
+        bundle.release_snapshot.release_revision_ref if bundle is not None else None
+    )
+    if not candidate_rev or not str(candidate_rev).strip():
+        raise ValidationError("--candidate-revision-ref is required")
+
+    binding = CheckInputBinding(
+        contract_id=contract_id,
+        candidate_revision_ref=str(candidate_rev).strip(),
+        base_revision_ref=getattr(args, "base_revision_ref", None)
+        or getattr(args, "main_revision_ref", None),
+        environment=getattr(args, "environment", None),
+        runtime_run_id=getattr(args, "runtime_run_id", None),
+        data_slice=getattr(args, "data_slice", None),
+    )
+
+    history_store = create_operational_check_history_store(
+        getattr(args, "operational_history", None)
+    )
+    registry = build_builtin_check_registry(inputs, contract_loader=loader)
+    report = VerificationService(
+        registry=registry,
+        history_store=history_store,
+    ).evaluate(
+        input_bindings=binding,
+        check_ids=check_ids,
+        run_id=getattr(args, "run_id", None),
+    )
+
+    output_format = str(getattr(args, "output", "text") or "text")
+    rendered = (
+        _render_batch_json(report.batch, report.persisted_record_ids)
+        if output_format == "json"
+        else _render_batch_text(report.batch)
+    )
+    return CheckCommandResult(
+        output=rendered,
+        outcome=outcome_from_check_batch(report.batch),
+    )
+
+
+def _resolve_contract_id(
+    *,
+    explicit: str | None,
+    candidate_contract: Any,
+    bundle: ReleaseBundle | None,
+) -> str:
+    if explicit and explicit.strip():
+        return explicit.strip()
+    if candidate_contract is not None and str(candidate_contract.id or "").strip():
+        return str(candidate_contract.id).strip()
+    if bundle is not None:
+        return bundle.decision.contract_id
+    raise ValidationError(
+        "Unable to resolve contract_id; provide --candidate, --bundle, or --contract-id"
+    )
+
+
+def _load_json_model(path: str, model_type: type[Any]) -> Any:
+    try:
+        return model_type.model_validate_json(Path(path).read_text(encoding="utf-8"))
+    except (OSError, PydanticValidationError) as exc:
+        raise ValidationError(
+            f"Invalid {model_type.__name__} artifact '{path}': {exc}"
+        ) from exc
+
+
+def _build_prod_deployment_evidence(
+    *,
+    args: argparse.Namespace,
+    prior_prod_release: ContractRelease | None,
+) -> ProdDeploymentEvidence | None:
+    deploy_status_raw = getattr(args, "prod_deployment_status", None)
+    recon_status_raw = getattr(args, "prod_reconciliation_status", None)
+    runtime_release_id = getattr(args, "prod_runtime_release_id", None)
+    deployed_release_id = getattr(args, "prod_deployed_release_id", None)
+
+    if not any((deploy_status_raw, recon_status_raw, runtime_release_id, deployed_release_id)):
+        return None
+
+    release_id = deployed_release_id or (
+        prior_prod_release.contract_release_id if prior_prod_release is not None else None
+    )
+    if not release_id:
+        raise ValidationError(
+            "Prod deployment evidence requires --prod-release or --prod-deployed-release-id"
+        )
+
+    deploy_status = str(deploy_status_raw or "").strip().upper()
+    if deploy_status not in {"SUCCEEDED", "FAILED"}:
+        raise ValidationError(
+            f"Invalid --prod-deployment-status {deploy_status_raw!r}; expected SUCCEEDED or FAILED"
+        )
+
+    recon_status: RuntimeDriftStatus | None = None
+    if recon_status_raw:
+        try:
+            recon_status = RuntimeDriftStatus(str(recon_status_raw).strip().upper())
+        except ValueError as exc:
+            raise ValidationError(
+                f"Invalid --prod-reconciliation-status {recon_status_raw!r}"
+            ) from exc
+
+    return ProdDeploymentEvidence(
+        release_id=release_id,
+        deployment_status=cast(Literal["SUCCEEDED", "FAILED"], deploy_status),
+        reconciliation_status=recon_status,
+        runtime_release_id=runtime_release_id,
+    )
+
+
+def _build_readiness_service(
+    *,
+    args: argparse.Namespace,
+    candidate_contract: Any,
+) -> tuple[Any, str, str]:
+    from semapact.application.services.readiness import ReadinessService
+    from semapact.platforms.git.readiness import GitWorkingTreeReadinessProbe
+    from semapact.platforms.runtime_registry import (
+        create_runtime_readiness_probe,
+        resolve_runtime_location,
+    )
+
+    location = resolve_runtime_location(
+        candidate_contract,
+        server_name=getattr(args, "server", None),
+        fallback_platform=getattr(args, "platform", None),
+        fallback_runtime_target=getattr(args, "runtime", None),
+    )
+    execution_config = None
+    if location.platform == "databricks":
+        from semapact.platforms.databricks.deployment import (
+            DatabricksDeploymentExecutionConfig,
+        )
+
+        execution_config = DatabricksDeploymentExecutionConfig(
+            warehouse_id=getattr(args, "warehouse_id", None),
+        )
+    runtime_probe = create_runtime_readiness_probe(
+        location.platform,
+        runtime_target=location.runtime_target,
+        contract_server=location.contract_server,
+        execution_config=execution_config,
+    )
+    repo_root = getattr(args, "repository_root", None) or "."
+    service = ReadinessService(
+        (runtime_probe, GitWorkingTreeReadinessProbe(repo_root))
+    )
+    return service, location.platform, location.runtime_target
+
+
+def _build_system_column_exclusions(
+    columns: tuple[str, ...],
+) -> SystemColumnExclusionPolicy | None:
+    if not columns:
+        return None
+    try:
+        rules = tuple(
+            SystemColumnRule(column_name=col, reason="CLI explicit system column")
+            for col in columns
+        )
+        return SystemColumnExclusionPolicy(source="explicit_caller", rules=rules)
+    except PydanticValidationError as exc:
+        raise ValidationError(f"Invalid --system-column value: {exc}") from exc
+
+
+def _build_dq_config(args: argparse.Namespace) -> DataContractDQConfig:
+    raw_filters = tuple(getattr(args, "dq_filter", None) or ())
+    parsed_filters: dict[str, str] = {}
+    for entry in raw_filters:
+        if "=" not in str(entry):
+            raise ValidationError(
+                f"Invalid --dq-filter {entry!r}; expected '<model>=<predicate>'"
+            )
+        model_name, predicate = str(entry).split("=", 1)
+        model_name = model_name.strip()
+        predicate = predicate.strip()
+        if not model_name or not predicate:
+            raise ValidationError(
+                f"Invalid --dq-filter {entry!r}; model and predicate must be non-empty"
+            )
+        parsed_filters[model_name] = predicate
+
+    return DataContractDQConfig(
+        server=getattr(args, "server", None),
+        schema_name=getattr(args, "dq_schema", None) or "all",
+        filters=parsed_filters or None,
+        filter_expr=getattr(args, "dq_filter_expr", None),
+        data_slice=getattr(args, "data_slice", None),
+        quality_ids=tuple(getattr(args, "dq_quality_id", None) or ()),
+    )
+
+
+def _render_batch_json(
+    batch: CheckExecutionBatch,
+    persisted_record_ids: tuple[str, ...] | None,
+) -> str:
+    payload = batch.model_dump(mode="json")
+    payload["persisted_record_ids"] = (
+        list(persisted_record_ids) if persisted_record_ids is not None else None
+    )
+    return json.dumps(payload, indent=2, ensure_ascii=False, sort_keys=True)
+
+
+def _render_batch_text(batch: CheckExecutionBatch) -> str:
+    lines = [
+        f"Overall outcome: {batch.overall_outcome.value}",
+        f"Evaluation ID: {batch.evaluation_id}",
+    ]
+    if batch.short_circuited_at_tier is not None:
+        lines.append(f"Short-circuited at tier: {batch.short_circuited_at_tier.value}")
+    lines.append("Checks:")
+    for result in batch.results:
+        lines.append(
+            f"  [{result.outcome.value}] {result.check_id} "
+            f"({result.tier.value}, {result.failure_class.value}) - "
+            f"{result.feedback_summary.summary}"
+        )
+        for ptr in result.feedback_summary.pointers:
+            rule_part = f" [{ptr.rule_id}]" if ptr.rule_id else ""
+            lines.append(f"      - {ptr.location}{rule_part}: {ptr.hint}")
+    return "\n".join(lines)

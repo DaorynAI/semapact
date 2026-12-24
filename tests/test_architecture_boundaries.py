@@ -149,6 +149,8 @@ def test_core_imports_stay_lazy_for_optional_dependencies() -> None:
         "import semapact.lifecycle\n"
         "import semapact.reconciliation\n"
         "import semapact.verification\n"
+        "import semapact.application.services.builtin_checks\n"
+        "import semapact.interfaces.commands.check_cmd\n"
         "loaded = sorted({m.split('.')[0] for m in sys.modules})\n"
         "print(json.dumps(loaded))\n"
     )
@@ -316,6 +318,17 @@ def test_single_authority_for_verification_redaction() -> None:
                 )
 
     assert not violations, "Duplicate redaction helpers in application/services:\n" + "\n".join(violations)
+
+
+def test_contract_status_is_always_governed_and_never_ignored() -> None:
+    """Contract lifecycle status must always remain governed and never auto-excluded."""
+    from semapact.lifecycle.changes import (
+        ODCS_ROOT_IGNORED_FIELDS,
+        ODCS_ROOT_SPECIAL_FIELDS,
+    )
+
+    assert "status" in ODCS_ROOT_SPECIAL_FIELDS
+    assert "status" not in ODCS_ROOT_IGNORED_FIELDS
 
 
 

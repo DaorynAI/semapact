@@ -1,5 +1,15 @@
 """Independent verification check contracts, tiered execution, and redaction."""
 
+from semapact.verification.datacontract_dq import (
+    MIN_DATACONTRACT_CLI_VERSION,
+    DataContractCLICompatibility,
+    DataContractDQConfig,
+    DeclaredQualityRule,
+    execute_datacontract_dq_check,
+    extract_declared_executable_quality_rules,
+    parse_version_tuple,
+    verify_datacontract_cli_compatibility,
+)
 from semapact.verification.executor import TieredCheckExecutor
 from semapact.verification.models import (
     AgentFeedbackSummary,
@@ -49,6 +59,9 @@ __all__ = [
     "CheckSpec",
     "CheckTier",
     "CheckTrustSource",
+    "DataContractCLICompatibility",
+    "DataContractDQConfig",
+    "DeclaredQualityRule",
     "FORBIDDEN_SAMPLE_KEYS",
     "FeedbackPointer",
     "MAX_FEEDBACK_POINTERS",
@@ -56,12 +69,17 @@ __all__ = [
     "MAX_POINTER_HINT_CHARS",
     "MAX_POINTER_LOCATION_CHARS",
     "MAX_POINTER_RULE_ID_CHARS",
+    "MIN_DATACONTRACT_CLI_VERSION",
     "RawCheckOutcome",
     "TieredCheckExecutor",
     "build_check_result",
     "compute_check_fingerprint",
+    "execute_datacontract_dq_check",
+    "extract_declared_executable_quality_rules",
+    "parse_version_tuple",
     "redact_payload",
     "redact_text",
     "serialize_check_result",
     "truncate_bounded_text",
+    "verify_datacontract_cli_compatibility",
 ]

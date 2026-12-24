@@ -206,3 +206,51 @@ def is_explicitly_deprecated(
 ) -> bool:
     """Return True if entity's own declared lifecycleStatus is DEPRECATED."""
     return resolve_declared_entity_lifecycle(entity) is LifecycleStatus.DEPRECATED
+
+
+def prepare_contract_for_formal_release(
+    candidate_contract: OpenDataContractStandard,
+    *,
+    activate_for_initial_release: bool = False,
+) -> OpenDataContractStandard:
+    """Validate and apply explicit draft -> active activation prior to formal release.
+
+    - Unactivated ``draft`` contracts fail closed (cannot enter formal release).
+    - ``activate_for_initial_release=True`` transitions a ``draft`` contract to
+      ``active`` on a deep copy without mutating the caller's input.
+    - Non-draft contracts reject ``activate_for_initial_release=True`` fail-closed
+      and otherwise pass through unchanged on a deep copy.
+    - Missing or invalid statuses always fail closed.
+    """
+    from semapact.exceptions import ReleaseValidationError
+
+    if not isinstance(candidate_contract, OpenDataContractStandard):
+        raise TypeError(
+            "candidate_contract must be OpenDataContractStandard, "
+            f"got {type(candidate_contract).__name__}"
+        )
+
+    try:
+        current_status = normalize_status(candidate_contract.status)
+    except ValueError as exc:
+        raise ReleaseValidationError(
+            f"Formal release requires a valid contract lifecycle status: {exc}"
+        ) from exc
+
+    prepared = candidate_contract.model_copy(deep=True)
+    if current_status is LifecycleStatus.DRAFT:
+        if not activate_for_initial_release:
+            raise ReleaseValidationError(
+                "Cannot formally release a 'draft' contract without explicit initial-release "
+                "activation (pass activate_for_initial_release=True / --activate-for-initial-release)."
+            )
+        prepared.status = LifecycleStatus.ACTIVE.value
+        return prepared
+
+    if activate_for_initial_release:
+        raise ReleaseValidationError(
+            f"Initial-release draft activation is only valid for 'draft' contracts; "
+            f"contract is already '{current_status.value}'."
+        )
+
+    return prepared

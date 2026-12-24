@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+from collections.abc import Set as AbstractSet
 from datetime import date
 from typing import Sequence
 
@@ -45,12 +47,14 @@ class GovernanceService:
         candidate_contract: OpenDataContractStandard,
         *,
         merge_conflicts: Sequence[MergeConflict] = (),
+        upstream_enum_evidence: Mapping[str, AbstractSet[str]] | None = None,
     ) -> GovernanceDecision:
         """Evaluate one contract change without execution-time inputs."""
         return evaluate_governance_decision(
             base_contract,
             candidate_contract,
             merge_conflicts=merge_conflicts,
+            upstream_enum_evidence=upstream_enum_evidence,
         )
 
     def evaluate_proposal(

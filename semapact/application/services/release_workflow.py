@@ -20,8 +20,17 @@ from semapact.contractops import (
     authorize_contract_operation,
     build_release_snapshot,
 )
-from semapact.exceptions import ContractOpsAuthorizationError, ValidationError
+from semapact.exceptions import (
+    ContractOpsAuthorizationError,
+    ReleaseValidationError,
+    ValidationError,
+)
 from semapact.governance import DecisionResult, GovernanceOperation
+from semapact.lifecycle.status import (
+    LifecycleStatus,
+    normalize_status,
+    prepare_contract_for_formal_release,
+)
 
 
 class ReleaseWorkflowService:
@@ -42,17 +51,22 @@ class ReleaseWorkflowService:
         base_revision_ref: str,
         candidate_revision_ref: str,
         authority_reference: str | None = None,
+        activate_for_initial_release: bool = False,
     ) -> ReleaseBundle:
         """Build one immutable target-neutral formal release bundle."""
+        effective_candidate = prepare_contract_for_formal_release(
+            candidate_contract,
+            activate_for_initial_release=activate_for_initial_release,
+        )
         planning = self._planning.plan(
             base_contract,
-            candidate_contract,
+            effective_candidate,
             base_revision_ref=base_revision_ref,
             candidate_revision_ref=candidate_revision_ref,
             authority_reference=authority_reference,
         )
         snapshot = build_release_snapshot(
-            candidate_contract,
+            effective_candidate,
             candidate_revision_ref=candidate_revision_ref,
             decision=planning.decision,
             change_set=planning.change_set,
@@ -105,6 +119,19 @@ class ReleaseFinalizer:
         approval: ApprovalRecord | None = None,
     ) -> ContractRelease:
         """Finalize domain state without persisting or materializing projections."""
+        snapshot_contract = bundle.release_snapshot.to_contract()
+        try:
+            snapshot_status = normalize_status(snapshot_contract.status)
+        except ValueError as exc:
+            raise ReleaseValidationError(
+                f"Cannot finalize ReleaseBundle with invalid contract status: {exc}"
+            ) from exc
+        if snapshot_status is LifecycleStatus.DRAFT:
+            raise ReleaseValidationError(
+                "Cannot finalize a ReleaseBundle whose snapshot status is still 'draft'; "
+                "explicit draft -> active activation must occur before ReleaseBundle creation."
+            )
+
         evidence = None
         if bundle.decision.decision is DecisionResult.REVIEW:
             if approval is None:

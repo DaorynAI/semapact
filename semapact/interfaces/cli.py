@@ -291,6 +291,12 @@ def _build_parser() -> argparse.ArgumentParser:
         "--bundle-out",
         help="Write the immutable ReleaseBundle JSON artifact to this path",
     )
+    release_assess_parser.add_argument(
+        "--activate-for-initial-release",
+        action="store_true",
+        default=False,
+        help="Explicitly activate a draft contract (draft -> active) prior to ReleaseSnapshot creation",
+    )
 
     release_approve_parser = release_subparsers.add_parser(
         "approve",
@@ -432,6 +438,157 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     validate_parser.add_argument(
         "--format",
+        choices=["text", "json"],
+        default="text",
+        help="Output format (default: text)",
+    )
+
+    check_parser = subparsers.add_parser(
+        "check",
+        help="List and run independent tiered verification checks",
+    )
+    check_subparsers = check_parser.add_subparsers(
+        dest="check_command", required=True
+    )
+
+    check_list_parser = check_subparsers.add_parser(
+        "list",
+        help="List registered built-in independent verification checks",
+    )
+    check_list_parser.add_argument(
+        "--tier",
+        choices=["L0_STATIC", "L1_LOCAL_EXEC", "L2_CLOUD_RUNTIME"],
+        help="Optional verification tier filter",
+    )
+    check_list_parser.add_argument(
+        "--output",
+        choices=["text", "json"],
+        default="text",
+        help="Output format (default: text)",
+    )
+
+    check_run_parser = check_subparsers.add_parser(
+        "run",
+        help="Run standalone or tiered independent verification checks",
+    )
+    check_run_parser.add_argument(
+        "--check",
+        action="append",
+        default=[],
+        help="Built-in check ID to execute; may be provided multiple times",
+    )
+    check_run_parser.add_argument(
+        "--all",
+        action="store_true",
+        default=False,
+        help="Execute all registered built-in checks in strict tier order",
+    )
+    check_run_parser.add_argument("--contract-id", help="Explicit contract ID override")
+    check_run_parser.add_argument("--candidate", help="Path or URL to candidate ODCS contract")
+    check_run_parser.add_argument(
+        "--candidate-revision-ref",
+        help="Exact candidate revision reference bound to CheckResult",
+    )
+    check_run_parser.add_argument("--base", help="Path or URL to base ODCS contract")
+    check_run_parser.add_argument(
+        "--base-revision-ref",
+        help="Exact base revision reference bound to CheckResult",
+    )
+    check_run_parser.add_argument(
+        "--main-base",
+        help="Path or URL to protected main baseline contract for dual-baseline checks",
+    )
+    check_run_parser.add_argument(
+        "--main-revision-ref",
+        help="Exact protected main revision reference for dual-baseline checks",
+    )
+    check_run_parser.add_argument(
+        "--prod-release",
+        help="Path to finalized authoritative prior Prod ContractRelease JSON artifact",
+    )
+    check_run_parser.add_argument(
+        "--initial-release",
+        action="store_true",
+        default=False,
+        help="Explicitly declare an initial formal release with no prior Prod release",
+    )
+    check_run_parser.add_argument(
+        "--prod-deployed-release-id",
+        help="Release ID recorded in Prod deployment evidence",
+    )
+    check_run_parser.add_argument(
+        "--prod-deployment-status",
+        choices=["SUCCEEDED", "FAILED"],
+        help="Observed Prod deployment status for the prior Prod release",
+    )
+    check_run_parser.add_argument(
+        "--prod-reconciliation-status",
+        choices=["IN_SYNC", "DRIFT", "INDETERMINATE"],
+        help="Observed Prod reconciliation status for the prior Prod release",
+    )
+    check_run_parser.add_argument(
+        "--prod-runtime-release-id",
+        help="Runtime-observed Prod release provenance ID",
+    )
+    check_run_parser.add_argument(
+        "--freshness-main-revision-ref",
+        help="Current protected main revision ref for pre-publish stale-baseline recheck",
+    )
+    check_run_parser.add_argument(
+        "--freshness-prod-release-id",
+        help="Current authoritative Prod release ID for pre-publish stale-baseline recheck",
+    )
+    check_run_parser.add_argument(
+        "--freshness-prod-revision-ref",
+        help="Current authoritative Prod revision ref for pre-publish stale-baseline recheck",
+    )
+    check_run_parser.add_argument(
+        "--strict-block-on-review",
+        action="store_true",
+        default=False,
+        help="Treat governance REVIEW decisions as BLOCK in policy/dual-baseline checks",
+    )
+    check_run_parser.add_argument("--bundle", help="Path to immutable ReleaseBundle JSON artifact")
+    check_run_parser.add_argument("--approval", help="Path to immutable ApprovalRecord JSON artifact")
+    check_run_parser.add_argument(
+        "--repository-root",
+        help="Repository root containing Git governance history (.semapact/history)",
+    )
+    check_run_parser.add_argument("--server", help="Contract server name")
+    check_run_parser.add_argument("--platform", help="Fallback runtime provider")
+    check_run_parser.add_argument("--runtime", help="Fallback runtime target")
+    check_run_parser.add_argument("--warehouse-id", help="Databricks SQL warehouse ID")
+    check_run_parser.add_argument(
+        "--system-column",
+        action="append",
+        default=[],
+        help="Trusted platform-managed system column to exclude during reconciliation (repeatable)",
+    )
+    check_run_parser.add_argument(
+        "--dq-filter",
+        action="append",
+        default=[],
+        help="Model-scoped DQ filter in '<model>=<predicate>' format (repeatable)",
+    )
+    check_run_parser.add_argument("--dq-filter-expr", help="Global DQ filter expression")
+    check_run_parser.add_argument("--dq-schema", default="all", help="Schema scope for DQ checks")
+    check_run_parser.add_argument(
+        "--dq-quality-id",
+        action="append",
+        default=[],
+        help="Specific quality rule ID to execute (repeatable)",
+    )
+    check_run_parser.add_argument("--data-slice", help="Exact data slice identifier bound to CheckResult")
+    check_run_parser.add_argument("--environment", help="Target environment name (e.g. dev, tst, prd)")
+    check_run_parser.add_argument("--runtime-run-id", help="External runtime/job execution ID")
+    check_run_parser.add_argument("--run-id", help="Workflow/check run identifier")
+    check_run_parser.add_argument("--runtime-context", default="auto")
+    check_run_parser.add_argument(
+        "--operational-history",
+        help="Optional operational check history URI (sqlite:///...)",
+    )
+    check_run_parser.add_argument(
+        "--output",
         choices=["text", "json"],
         default="text",
         help="Output format (default: text)",
@@ -766,6 +923,22 @@ def main() -> int:
             validate_result = run_validate(args)
             print(validate_result.output)
             return int(exit_code_from_outcome(validate_result.outcome))
+
+        if args.command == "check":
+            from semapact.interfaces.commands.check_cmd import (
+                run_check_list,
+                run_check_run,
+            )
+            from semapact.interfaces.outcomes import exit_code_from_outcome
+
+            if args.check_command == "list":
+                check_result = run_check_list(args)
+            elif args.check_command == "run":
+                check_result = run_check_run(args)
+            else:
+                parser.error(f"Unknown check command: {args.check_command}")
+            print(check_result.output)
+            return int(exit_code_from_outcome(check_result.outcome))
 
         from semapact.interfaces.outcomes import CliExitCode
         parser.error(f"Unknown command: {args.command}")
