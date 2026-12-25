@@ -466,6 +466,19 @@ def test_stale_baseline_recheck_rejects_superseded_main_or_prod_baselines() -> N
         for issue in first_stale.issues
     )
 
+    # First-release freshness also fails if current_prod_revision_ref is non-empty even when ID is None
+    first_stale_rev = verify_dual_baseline_freshness(
+        first_assessment,
+        current_main_revision_ref="git:main-init",
+        current_prod_release_id=None,
+        current_prod_revision_ref="git:prod-appeared",
+    )
+    assert first_stale_rev.fresh is False
+    assert any(
+        issue.code is DualBaselineReasonCode.STALE_PROD_BASELINE
+        for issue in first_stale_rev.issues
+    )
+
 
 def test_select_latest_contract_release_uses_semver_not_uuid_order_and_fails_closed() -> None:
     rel_1 = _finalized_release(

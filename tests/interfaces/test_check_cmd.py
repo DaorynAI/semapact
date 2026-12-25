@@ -384,3 +384,56 @@ def test_cli_check_run_dual_baseline_selects_highest_semver_release_from_repo(
     payload = json.loads(out)
     res = payload["results"][0]
     assert res["evidence"]["prod_release_id"] == rel_2.contract_release_id
+
+
+def test_cli_check_run_malformed_yaml_emits_structured_json_short_circuit_and_persists_history(
+    tmp_path,
+    monkeypatch,
+    capsys,
+) -> None:
+    """P1: broken candidate YAML with --contract-id must flow through odcs.lint for JSON + history + short-circuit."""
+    broken_yaml = tmp_path / "broken.yaml"
+    broken_yaml.write_text("apiVersion: [unclosed_yaml\n", encoding="utf-8")
+    db_path = tmp_path / "malformed_ops.sqlite"
+    uri = f"sqlite:///{db_path}"
+
+    code, out, _ = _run_cli(
+        monkeypatch,
+        capsys,
+        [
+            "check",
+            "run",
+            "--check",
+            "odcs.lint",
+            "--check",
+            "dq.datacontract",
+            "--contract-id",
+            "orders-dp",
+            "--candidate",
+            str(broken_yaml),
+            "--candidate-revision-ref",
+            "git:agent-broken-yaml",
+            "--run-id",
+            "run-malformed-01",
+            "--operational-history",
+            uri,
+            "--output",
+            "json",
+        ],
+    )
+    assert code == int(CliExitCode.VALIDATION_FAILED)
+    payload = json.loads(out)
+    assert payload["overall_outcome"] == "FAIL"
+    assert payload["short_circuited_at_tier"] == "L0_STATIC"
+    by_id = {r["check_id"]: r for r in payload["results"]}
+    assert by_id["odcs.lint"]["outcome"] == "FAIL"
+    assert by_id["odcs.lint"]["failure_class"] == "SCHEMA_SYNTAX"
+    assert by_id["odcs.lint"]["feedback_summary"]["pointers"]
+    assert by_id["dq.datacontract"]["outcome"] == "SKIPPED"
+    assert by_id["dq.datacontract"]["failure_class"] == "SHORT_CIRCUITED"
+
+    store = create_operational_check_history_store(uri)
+    assert store is not None
+    records = store.list_check_results(run_id="run-malformed-01")
+    assert len(records) == 2
+    assert {r.check_result.check_id for r in records} == {"odcs.lint", "dq.datacontract"}

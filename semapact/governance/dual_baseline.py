@@ -480,13 +480,14 @@ def verify_dual_baseline_freshness(
         )
 
     if assessment.is_first_release:
-        if cleaned_prod_id is not None:
+        if cleaned_prod_id is not None or cleaned_prod_rev is not None:
+            observed_ref = cleaned_prod_id or cleaned_prod_rev
             issues.append(
                 DualBaselineIssue(
                     code=DualBaselineReasonCode.STALE_PROD_BASELINE,
                     message=(
                         "Initial-release assessment is stale because a Prod ContractRelease "
-                        f"'{cleaned_prod_id}' now exists."
+                        f"'{observed_ref}' now exists."
                     ),
                     baseline=BaselineKind.PRIOR_PROD_RELEASE,
                 )

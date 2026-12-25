@@ -459,3 +459,98 @@ def test_dq_warning_result_preserves_warning_pointers_and_evidence() -> None:
     assert len(warned.pointers) == 1
     assert warned.pointers[0].rule_id == "q-amount-nonneg"
     assert "warning" in warned.summary.lower()
+    # PII minimization: PASS evidence omits raw captured stdout/stderr text
+    assert "captured_stdout" not in warned.evidence
+    assert "captured_stderr" not in warned.evidence
+    assert warned.evidence["captured_stdout_chars"] == 0
+    assert warned.evidence["captured_stderr_chars"] == 0
+
+
+def test_dq_unknown_or_info_check_result_fails_closed_as_indeterminate() -> None:
+    """P0 security: run.result=='passed' with an 'unknown' or 'info' quality check must NEVER emit PASS."""
+    contract = _contract_with_quality()
+
+    for bad_status in ("unknown", "info"):
+        class _IndeterminateCheckDQ:
+            _status = bad_status
+
+            def __init__(self, **_kwargs: Any) -> None:
+                pass
+
+            def test(self) -> _FakeRun:
+                return _FakeRun(
+                    result="passed",
+                    checks=[
+                        _FakeCheck(
+                            name="rowcount",
+                            result="passed",
+                            qualityId="q-orders-rowcount",
+                        ),
+                        _FakeCheck(
+                            name="nullValues",
+                            result=self._status,
+                            field="amount",
+                            qualityId="q-amount-nonneg",
+                            reason=f"Check ended as {self._status}",
+                        ),
+                    ],
+                )
+
+        outcome = execute_datacontract_dq_check(
+            contract,
+            version_getter=lambda: "1.2.12",
+            datacontract_cls=_IndeterminateCheckDQ,
+        )
+        assert outcome.outcome is CheckOutcome.INDETERMINATE
+        assert outcome.failure_class is CheckFailureClass.DATA_QUALITY_FAILURE
+        assert any(p.rule_id == "q-amount-nonneg" for p in outcome.pointers)
+
+
+def test_dq_quality_ids_validates_signature_and_fails_closed_on_missing_requested_id() -> None:
+    """P1: quality_ids must verify DataContract.__init__ signature and reject any missing requested ID."""
+    contract = _contract_with_quality()
+
+    # 1. Missing quality_ids param on DataContract.__init__ fails closed
+    class _NoQualityIdsDataContract:
+        def __init__(
+            self,
+            *,
+            data_contract: Any = None,
+            check_categories: set[str] | None = None,
+            include_failed_samples: bool = False,
+        ) -> None:
+            pass
+
+        def test(self) -> Any:
+            raise AssertionError("must not execute when quality_ids kwarg is unsupported")
+
+    sig_res = execute_datacontract_dq_check(
+        contract,
+        config=DataContractDQConfig(quality_ids=("q-orders-rowcount",)),
+        version_getter=lambda: "1.2.12",
+        datacontract_cls=_NoQualityIdsDataContract,
+    )
+    assert sig_res.outcome is CheckOutcome.INDETERMINATE
+    assert sig_res.failure_class is CheckFailureClass.ENVIRONMENT_PRECONDITION
+    assert "DATACONTRACT_CLI_API_INCOMPATIBLE" in sig_res.reason_codes
+
+    # 2. Requesting one existing ID + one nonexistent ID must fail closed, never PASS on q1 alone
+    class _NeverRunDQ:
+        def __init__(self, **_kwargs: Any) -> None:
+            pass
+
+        def test(self) -> Any:
+            raise AssertionError("must fail closed before execution when a requested quality_id is missing")
+
+    missing_res = execute_datacontract_dq_check(
+        contract,
+        config=DataContractDQConfig(
+            quality_ids=("q-orders-rowcount", "q-does-not-exist"),
+        ),
+        version_getter=lambda: "1.2.12",
+        datacontract_cls=_NeverRunDQ,
+    )
+    assert missing_res.outcome is CheckOutcome.INDETERMINATE
+    assert missing_res.failure_class is CheckFailureClass.DATA_QUALITY_FAILURE
+    assert "REQUESTED_QUALITY_ID_NOT_FOUND" in missing_res.reason_codes
+    assert any(p.rule_id == "q-does-not-exist" for p in missing_res.pointers)

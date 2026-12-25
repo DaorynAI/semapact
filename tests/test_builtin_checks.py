@@ -474,6 +474,65 @@ def test_governance_approval_enforces_exact_bundle_digest_snapshot_and_conflict_
     assert conflict_res.failure_class is CheckFailureClass.GOVERNANCE_POLICY
 
 
+def test_governance_approval_blocks_cross_revision_and_cross_contract_replay() -> None:
+    """P0 security: valid ReleaseBundle + ApprovalRecord from rev A must NEVER PASS for rev B."""
+    workflow = ReleaseWorkflowService()
+    bundle_rev_a = workflow.assess(
+        _governed_contract(),
+        _governed_contract(include_extra_optional_col=True),
+        base_revision_ref="git:main-100",
+        candidate_revision_ref="git:cand-rev-A",
+    )
+    approval_rev_a = workflow.approve(
+        bundle_rev_a,
+        actor_reference="github:user:reviewer",
+        recorded_at=datetime(2026, 12, 24, 6, 0, tzinfo=UTC),
+    )
+    reg = build_builtin_check_registry(
+        BuiltinCheckInputs(release_bundle=bundle_rev_a, approval_record=approval_rev_a)
+    )
+    service = VerificationService(registry=reg)
+
+    # 1. Cross-candidate-revision replay (rev A bundle evaluated under rev B binding) -> BLOCK
+    replay_candidate = service.evaluate(
+        input_bindings=CheckInputBinding(
+            contract_id="orders-dp",
+            candidate_revision_ref="git:cand-rev-B",
+            base_revision_ref="git:main-100",
+        ),
+        check_ids=["governance.approval"],
+    ).batch.results[0]
+    assert replay_candidate.outcome is CheckOutcome.BLOCK
+    assert replay_candidate.failure_class is CheckFailureClass.GOVERNANCE_POLICY
+    assert any(p.rule_id == "APPROVAL_BINDING_MISMATCH" for p in replay_candidate.feedback_summary.pointers)
+
+    # 2. Cross-contract replay -> BLOCK
+    replay_contract = service.evaluate(
+        input_bindings=CheckInputBinding(
+            contract_id="other-contract-dp",
+            candidate_revision_ref="git:cand-rev-A",
+            base_revision_ref="git:main-100",
+        ),
+        check_ids=["governance.approval"],
+    ).batch.results[0]
+    assert replay_contract.outcome is CheckOutcome.BLOCK
+    assert replay_contract.failure_class is CheckFailureClass.GOVERNANCE_POLICY
+    assert any(p.rule_id == "APPROVAL_BINDING_MISMATCH" for p in replay_contract.feedback_summary.pointers)
+
+    # 3. Cross-base-revision replay -> BLOCK
+    replay_base = service.evaluate(
+        input_bindings=CheckInputBinding(
+            contract_id="orders-dp",
+            candidate_revision_ref="git:cand-rev-A",
+            base_revision_ref="git:main-999-different",
+        ),
+        check_ids=["governance.approval"],
+    ).batch.results[0]
+    assert replay_base.outcome is CheckOutcome.BLOCK
+    assert replay_base.failure_class is CheckFailureClass.GOVERNANCE_POLICY
+    assert any(p.rule_id == "APPROVAL_BINDING_MISMATCH" for p in replay_base.feedback_summary.pointers)
+
+
 def test_runtime_readiness_and_reconcile_checks_wire_exclusions_and_short_circuit_l2() -> None:
     exclusions = SystemColumnExclusionPolicy(
         source="explicit_caller",
@@ -669,3 +728,43 @@ def test_dual_baseline_non_weakening_still_attaches_concurrent_freshness_and_con
     assert "QUALITY_RULE_REMOVED" in pointer_rules
     assert "PROD_DEPLOYMENT_NOT_CONVERGED" in pointer_rules
     assert "STALE_MAIN_BASELINE" in pointer_rules
+
+
+def test_dual_baseline_ordinary_block_preserves_baseline_decision_reason_pointers() -> None:
+    """P1: when dual-baseline fails with ordinary baseline BLOCK (e.g. manual version edit), pointers must be populated."""
+    workflow = ReleaseWorkflowService()
+    prev = _governed_contract(version="1.0.0")
+    prev.name = "Orders prev"
+    prod_release = ReleaseFinalizer().finalize(
+        workflow.assess(
+            prev,
+            _governed_contract(version="1.0.0"),
+            base_revision_ref="git:prev",
+            candidate_revision_ref="git:prod-1",
+        )
+    )
+    # Candidate manually bumps version (triggers CONTRACT_VERSION_MANUALLY_CHANGED -> BLOCK, not non-weakening)
+    tampered_version = _governed_contract(version="9.9.9")
+
+    reg = build_builtin_check_registry(
+        BuiltinCheckInputs(
+            candidate_contract=tampered_version,
+            main_contract=prod_release.to_contract(),
+            main_revision_ref="git:main-100",
+            prior_prod_release=prod_release,
+            prod_deployment_evidence=ProdDeploymentEvidence(
+                release_id=prod_release.contract_release_id,
+                deployment_status="SUCCEEDED",
+                reconciliation_status=RuntimeDriftStatus.IN_SYNC,
+            ),
+        )
+    )
+    res = VerificationService(registry=reg).evaluate(
+        input_bindings=_binding(),
+        check_ids=["governance.dual_baseline"],
+    ).batch.results[0]
+
+    assert res.outcome is CheckOutcome.BLOCK
+    assert res.failure_class is CheckFailureClass.GOVERNANCE_POLICY
+    pointer_rules = {p.rule_id for p in res.feedback_summary.pointers}
+    assert "CONTRACT_VERSION_MANUALLY_CHANGED" in pointer_rules

@@ -107,10 +107,6 @@ def run_check_run(args: argparse.Namespace) -> CheckCommandResult:
     base_path = getattr(args, "base", None)
     main_base_path = getattr(args, "main_base", None)
 
-    candidate_contract = loader.load(candidate_path) if candidate_path else None
-    base_contract = loader.load(base_path) if base_path else None
-    main_contract = loader.load(main_base_path) if main_base_path else None
-
     bundle = (
         _load_json_model(args.bundle, ReleaseBundle)
         if getattr(args, "bundle", None)
@@ -122,6 +118,26 @@ def run_check_run(args: argparse.Namespace) -> CheckCommandResult:
         else None
     )
 
+    explicit_contract_id = getattr(args, "contract_id", None)
+    includes_odcs_lint = run_all or (check_ids is not None and "odcs.lint" in check_ids)
+    can_defer_candidate_load = includes_odcs_lint and (
+        bool(str(explicit_contract_id or "").strip()) or bundle is not None
+    )
+
+    candidate_contract = None
+    if candidate_path:
+        try:
+            candidate_contract = loader.load(candidate_path)
+        except Exception:
+            if not can_defer_candidate_load:
+                raise
+            # Defer malformed candidate load failure into L0_STATIC odcs.lint so
+            # VerificationService emits structured JSON, persists history, and short-circuits L1/L2.
+            candidate_contract = None
+
+    base_contract = loader.load(base_path) if base_path else None
+    main_contract = loader.load(main_base_path) if main_base_path else None
+
     repository_root = getattr(args, "repository_root", None)
     approval_repo = None
     if repository_root:
@@ -130,7 +146,7 @@ def run_check_run(args: argparse.Namespace) -> CheckCommandResult:
         approval_repo = GitWorkingTreeHistoryRepository(repository_root)
 
     contract_id = _resolve_contract_id(
-        explicit=getattr(args, "contract_id", None),
+        explicit=explicit_contract_id,
         candidate_contract=candidate_contract,
         bundle=bundle,
     )

@@ -384,24 +384,49 @@ def build_builtin_check_registry(
             )
 
         if combined_issues or assessment.decision is DecisionResult.BLOCK:
-            issue_pointers = tuple(
+            block_pointers: list[FeedbackPointer] = [
                 FeedbackPointer(
                     location=issue.baseline.value if issue.baseline else "dual_baseline",
                     rule_id=issue.code.value,
                     hint=issue.message,
                 )
                 for issue in combined_issues
-            )
-            issue_codes = tuple(sorted({issue.code.value for issue in combined_issues}))
+            ]
+            block_codes: set[str] = {issue.code.value for issue in combined_issues}
+            for baseline_rec in (assessment.main_baseline, assessment.prod_baseline):
+                if (
+                    baseline_rec is None
+                    or baseline_rec.decision.decision is not DecisionResult.BLOCK
+                ):
+                    continue
+                concrete_reasons = [
+                    r
+                    for r in baseline_rec.decision.reasons
+                    if r.severity.value != "INFO"
+                ] or list(baseline_rec.decision.reasons)
+                for r in concrete_reasons:
+                    block_codes.add(r.code.value)
+                    block_pointers.append(
+                        FeedbackPointer(
+                            location=r.path or baseline_rec.baseline_kind.value,
+                            rule_id=r.code.value,
+                            hint=r.message or "Baseline governance decision BLOCK",
+                        )
+                    )
+            sorted_block_codes = tuple(sorted(block_codes))
             return RawCheckOutcome(
                 outcome=CheckOutcome.BLOCK,
                 failure_class=CheckFailureClass.GOVERNANCE_POLICY,
                 summary=(
                     "Dual-baseline governance blocked: "
-                    + (", ".join(issue_codes) if issue_codes else "baseline BLOCK decision")
+                    + (
+                        ", ".join(sorted_block_codes)
+                        if sorted_block_codes
+                        else "baseline BLOCK decision"
+                    )
                 ),
-                pointers=issue_pointers,
-                reason_codes=issue_codes or ("DUAL_BASELINE_BLOCKED",),
+                pointers=tuple(block_pointers),
+                reason_codes=sorted_block_codes or ("DUAL_BASELINE_BLOCKED",),
                 evidence=evidence,
             )
 
@@ -441,7 +466,57 @@ def build_builtin_check_registry(
             "decision": bundle.decision.decision.value,
             "contract_id": bundle.decision.contract_id,
             "selected_version": bundle.version_resolution.selected_version,
+            "bundle_base_revision_ref": bundle.change_set.base_revision_ref,
+            "bundle_candidate_revision_ref": bundle.release_snapshot.release_revision_ref,
         }
+
+        # Enforce exact binding between ReleaseBundle and CheckInputBinding (prevent cross-revision replay)
+        binding_mismatches: list[FeedbackPointer] = []
+        if bundle.decision.contract_id != ctx.input_bindings.contract_id:
+            binding_mismatches.append(
+                FeedbackPointer(
+                    location="input_bindings.contract_id",
+                    rule_id="APPROVAL_BINDING_MISMATCH",
+                    hint=(
+                        f"ReleaseBundle contract_id '{bundle.decision.contract_id}' does not match "
+                        f"check binding '{ctx.input_bindings.contract_id}'."
+                    ),
+                )
+            )
+        if bundle.release_snapshot.release_revision_ref != ctx.input_bindings.candidate_revision_ref:
+            binding_mismatches.append(
+                FeedbackPointer(
+                    location="input_bindings.candidate_revision_ref",
+                    rule_id="APPROVAL_BINDING_MISMATCH",
+                    hint=(
+                        f"ReleaseBundle release_revision_ref '{bundle.release_snapshot.release_revision_ref}' "
+                        f"does not match check binding '{ctx.input_bindings.candidate_revision_ref}'."
+                    ),
+                )
+            )
+        if (
+            ctx.input_bindings.base_revision_ref is not None
+            and bundle.change_set.base_revision_ref != ctx.input_bindings.base_revision_ref
+        ):
+            binding_mismatches.append(
+                FeedbackPointer(
+                    location="input_bindings.base_revision_ref",
+                    rule_id="APPROVAL_BINDING_MISMATCH",
+                    hint=(
+                        f"ReleaseBundle base_revision_ref '{bundle.change_set.base_revision_ref}' "
+                        f"does not match check binding '{ctx.input_bindings.base_revision_ref}'."
+                    ),
+                )
+            )
+        if binding_mismatches:
+            return RawCheckOutcome(
+                outcome=CheckOutcome.BLOCK,
+                failure_class=CheckFailureClass.GOVERNANCE_POLICY,
+                summary="ReleaseBundle provenance does not match exact CheckInputBinding.",
+                pointers=tuple(binding_mismatches),
+                reason_codes=("APPROVAL_BINDING_MISMATCH",),
+                evidence=base_evidence,
+            )
 
         if bundle.decision.decision is DecisionResult.BLOCK:
             return RawCheckOutcome(
