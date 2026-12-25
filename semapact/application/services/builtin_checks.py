@@ -24,7 +24,6 @@ from semapact.core.validator import ContractValidator
 from semapact.governance import (
     DecisionResult,
     GovernanceOperation,
-    GovernanceReasonCode,
     evaluate_dual_baseline,
     verify_dual_baseline_freshness,
 )
@@ -51,19 +50,6 @@ BUILTIN_CHECK_IDS: tuple[str, ...] = (
     "runtime.readiness",
     "dq.datacontract",
     "runtime.reconcile",
-)
-
-ANTI_REWARD_HACKING_REASON_CODES: frozenset[GovernanceReasonCode] = frozenset(
-    {
-        GovernanceReasonCode.QUALITY_RULE_REMOVED,
-        GovernanceReasonCode.QUALITY_RULE_WEAKENED,
-        GovernanceReasonCode.REQUIRED_RELAXED,
-        GovernanceReasonCode.PRIMARY_KEY_MUTATED,
-        GovernanceReasonCode.ENUM_CONSTRAINT_DROPPED,
-        GovernanceReasonCode.ENUM_VALUES_REMOVED,
-        GovernanceReasonCode.UNSUBSTANTIATED_ENUM_EXPANSION,
-        GovernanceReasonCode.RELATIONSHIP_REMOVED,
-    }
 )
 
 
@@ -184,24 +170,20 @@ def build_builtin_check_registry(
             candidate,
             upstream_enum_evidence=resolved.upstream_enum_evidence,
         )
-        anti_hack_reasons = [
-            r for r in decision.reasons if r.code in ANTI_REWARD_HACKING_REASON_CODES
-        ]
-        is_non_weakening = bool(
-            decision.policy.non_weakening_violation or anti_hack_reasons
-        )
 
-        if is_non_weakening:
+        # Single authority: lifecycle/policy.py owns non_weakening_violation classification.
+        if decision.policy.non_weakening_violation:
+            violation_reasons = list(decision.policy.violations) or list(decision.reasons)
             pointers = tuple(
                 FeedbackPointer(
                     location=r.path or "contract",
                     rule_id=r.code.value,
                     hint=r.message or "Non-weakening policy violation",
                 )
-                for r in (anti_hack_reasons or list(decision.policy.violations))
+                for r in violation_reasons
             )
             reason_codes = tuple(
-                sorted({r.code.value for r in (anti_hack_reasons or list(decision.policy.violations))})
+                sorted({r.code.value for r in violation_reasons})
                 or ["NON_WEAKENING_VIOLATION"]
             )
             return RawCheckOutcome(
@@ -364,6 +346,10 @@ def build_builtin_check_registry(
             "freshness_verified": freshness.fresh if freshness is not None else None,
         }
 
+        combined_issues = list(assessment.issues)
+        if freshness is not None and not freshness.fresh:
+            combined_issues.extend(freshness.issues)
+
         if assessment.non_weakening_violation:
             pointers: list[FeedbackPointer] = []
             codes: set[str] = set()
@@ -379,6 +365,15 @@ def build_builtin_check_registry(
                             hint=r.message or "Non-weakening violation",
                         )
                     )
+            for issue in combined_issues:
+                codes.add(issue.code.value)
+                pointers.append(
+                    FeedbackPointer(
+                        location=issue.baseline.value if issue.baseline else "dual_baseline",
+                        rule_id=issue.code.value,
+                        hint=issue.message,
+                    )
+                )
             return RawCheckOutcome(
                 outcome=CheckOutcome.BLOCK,
                 failure_class=CheckFailureClass.NON_WEAKENING_VIOLATION,
@@ -387,10 +382,6 @@ def build_builtin_check_registry(
                 reason_codes=tuple(sorted(codes)) or ("NON_WEAKENING_VIOLATION",),
                 evidence=evidence,
             )
-
-        combined_issues = list(assessment.issues)
-        if freshness is not None and not freshness.fresh:
-            combined_issues.extend(freshness.issues)
 
         if combined_issues or assessment.decision is DecisionResult.BLOCK:
             issue_pointers = tuple(

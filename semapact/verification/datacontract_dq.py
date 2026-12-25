@@ -608,21 +608,29 @@ def execute_datacontract_dq_check(
     # Evaluate executed quality check results
     failed_pointers: list[FeedbackPointer] = []
     error_pointers: list[FeedbackPointer] = []
+    warning_pointers: list[FeedbackPointer] = []
     for idx, check, check_res in quality_checks:
-        if check_res in {"failed", "error"}:
+        if check_res in {"failed", "error", "warning"}:
+            default_msg = (
+                "Quality check warning" if check_res == "warning" else "Quality rule failed"
+            )
             reason_msg = redact_text(
-                str(getattr(check, "reason", None) or getattr(check, "name", None) or "Quality rule failed"),
+                str(getattr(check, "reason", None) or getattr(check, "name", None) or default_msg),
                 max_chars=160,
             )
             ptr = FeedbackPointer(
                 location=_format_check_location(check, idx),
                 rule_id=str(getattr(check, "qualityId", "") or getattr(check, "name", "") or "").strip() or None,
-                hint=reason_msg or "Quality check failed",
+                hint=reason_msg or default_msg,
             )
             if check_res == "error":
                 error_pointers.append(ptr)
-            else:
+            elif check_res == "failed":
                 failed_pointers.append(ptr)
+            else:
+                warning_pointers.append(ptr)
+
+    base_evidence["warning_count"] = len(warning_pointers)
 
     if error_pointers:
         return RawCheckOutcome(
@@ -653,12 +661,18 @@ def execute_datacontract_dq_check(
             evidence=base_evidence,
         )
 
+    warning_suffix = (
+        f" with {len(warning_pointers)} warning(s)"
+        if warning_pointers or run_result == "warning"
+        else ""
+    )
     return RawCheckOutcome(
         outcome=CheckOutcome.PASS,
         failure_class=CheckFailureClass.NONE,
         summary=(
-            f"All {len(quality_checks)} declared executable DQ rule(s) passed "
+            f"All {len(quality_checks)} declared executable DQ rule(s) passed{warning_suffix} "
             f"via datacontract-cli {compat.version}."
         ),
+        pointers=tuple(warning_pointers),
         evidence=base_evidence,
     )

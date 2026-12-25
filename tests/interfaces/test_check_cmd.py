@@ -294,3 +294,93 @@ def test_cli_check_run_requires_explicit_check_or_all(monkeypatch, capsys) -> No
     )
     assert code == int(CliExitCode.VALIDATION_FAILED)
     assert "check" in err.lower()
+
+
+def test_cli_check_run_dual_baseline_selects_highest_semver_release_from_repo(
+    tmp_path,
+    monkeypatch,
+    capsys,
+) -> None:
+    """P0 regression: repo ledger lookup must select highest semver release, never UUID lexicographical order."""
+    from semapact.platforms.git import GitWorkingTreeHistoryRepository
+
+    workflow = ReleaseWorkflowService()
+    repo = GitWorkingTreeHistoryRepository(tmp_path)
+
+    # Create 1.0.1 and 2.0.0 releases; ensure whichever UUID sorts last, 2.0.0 is selected
+    base_1 = _contract(version="1.0.0")
+    base_1.name = "Orders prev 1"
+    rel_1 = ReleaseFinalizer().finalize(
+        workflow.assess(
+            base_1,
+            _contract(version="1.0.0"),
+            base_revision_ref="git:b1",
+            candidate_revision_ref="git:p1",
+        )
+    )
+    base_2 = _contract(version="1.9.0")
+    base_2.name = "Orders prev 2"
+    rel_2_bundle = workflow.assess(
+        base_2,
+        _contract(version="1.9.0", include_extra=True),
+        base_revision_ref="git:b2",
+        candidate_revision_ref="git:p2",
+    )
+    rel_2 = ReleaseFinalizer().finalize(
+        rel_2_bundle,
+        approval=workflow.approve(
+            rel_2_bundle,
+            actor_reference="github:user:reviewer",
+            recorded_at=datetime(2026, 12, 24, 6, 30, tzinfo=UTC),
+        ),
+    )
+    repo.put_contract_release(rel_1)
+    repo.put_contract_release(rel_2)
+
+    # Force repository listing to return the older release LAST (simulating UUID sort inversion)
+    monkeypatch.setattr(
+        GitWorkingTreeHistoryRepository,
+        "list_contract_releases",
+        lambda self, cid: (rel_2, rel_1),
+    )
+
+    assert rel_2.contract_version == "1.10.0"
+    assert rel_1.contract_version == "1.0.1"
+
+    main_path = tmp_path / "main.yaml"
+    cand_path = tmp_path / "cand.yaml"
+    main_contract = rel_2.to_contract()
+    cand_contract = rel_2.to_contract()
+    dump_yaml(main_contract, main_path)
+    dump_yaml(cand_contract, cand_path)
+
+    code, out, err = _run_cli(
+        monkeypatch,
+        capsys,
+        [
+            "check",
+            "run",
+            "--check",
+            "governance.dual_baseline",
+            "--candidate",
+            str(cand_path),
+            "--candidate-revision-ref",
+            "git:cand-latest",
+            "--main-base",
+            str(main_path),
+            "--main-revision-ref",
+            "git:main-latest",
+            "--repository-root",
+            str(tmp_path),
+            "--prod-deployment-status",
+            "SUCCEEDED",
+            "--prod-reconciliation-status",
+            "IN_SYNC",
+            "--output",
+            "json",
+        ],
+    )
+    assert code == int(CliExitCode.SUCCESS), err
+    payload = json.loads(out)
+    res = payload["results"][0]
+    assert res["evidence"]["prod_release_id"] == rel_2.contract_release_id

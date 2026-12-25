@@ -22,6 +22,11 @@ def normalize_semver(version: str) -> str:
     return f"{major}.{minor}.{patch}"
 
 
+def parse_semver_key(version: str) -> tuple[int, int, int]:
+    """Validate and return a comparable ``(major, minor, patch)`` ordering key."""
+    return _parse_semver(version)
+
+
 def classify_version_bump(
     current_version: str,
     target_version: str,

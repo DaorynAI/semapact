@@ -420,3 +420,42 @@ def test_malformed_output_and_failing_dq_checks_are_handled_fail_closed() -> Non
     assert len(failed.pointers) == 1
     assert failed.pointers[0].rule_id == "q-amount-nonneg"
     assert "dapi_secret_9999" not in failed.pointers[0].hint
+
+
+def test_dq_warning_result_preserves_warning_pointers_and_evidence() -> None:
+    contract = _contract_with_quality()
+
+    class _WarningDQDataContract:
+        def __init__(self, **_kwargs: Any) -> None:
+            pass
+
+        def test(self) -> _FakeRun:
+            return _FakeRun(
+                result="warning",
+                checks=[
+                    _FakeCheck(
+                        name="rowcount",
+                        result="passed",
+                        qualityId="q-orders-rowcount",
+                    ),
+                    _FakeCheck(
+                        name="nullValues",
+                        result="warning",
+                        field="amount",
+                        qualityId="q-amount-nonneg",
+                        reason="Soft warning threshold exceeded",
+                    ),
+                ],
+            )
+
+    warned = execute_datacontract_dq_check(
+        contract,
+        version_getter=lambda: "1.2.12",
+        datacontract_cls=_WarningDQDataContract,
+    )
+    assert warned.outcome is CheckOutcome.PASS
+    assert warned.failure_class is CheckFailureClass.NONE
+    assert warned.evidence["warning_count"] == 1
+    assert len(warned.pointers) == 1
+    assert warned.pointers[0].rule_id == "q-amount-nonneg"
+    assert "warning" in warned.summary.lower()

@@ -21,7 +21,7 @@ import uuid
 from collections.abc import Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from enum import Enum
-from typing import Literal, Protocol, runtime_checkable
+from typing import Literal, Protocol, TypeVar, runtime_checkable
 
 from open_data_contract_standard.model import OpenDataContractStandard
 from pydantic import Field, field_validator
@@ -35,6 +35,7 @@ from semapact.governance.models import (
 from semapact.lifecycle.merge_engine import MergeConflict
 from semapact.reconciliation.status import RuntimeDriftStatus
 from semapact.utils.deterministic import deterministic_uuid5
+from semapact.versioning import parse_semver_key
 
 SEMAPACT_DUAL_BASELINE_NAMESPACE = uuid.UUID("7249f036-5e2a-4d5e-b5a1-7e5c627a2c8a")
 
@@ -56,6 +57,44 @@ class PriorProdReleaseRef(Protocol):
     def source_revision_ref(self) -> str: ...
 
     def to_contract(self) -> OpenDataContractStandard: ...
+
+
+_TRelease = TypeVar("_TRelease", bound=PriorProdReleaseRef)
+
+
+def select_latest_contract_release(
+    releases: Sequence[_TRelease],
+) -> _TRelease | None:
+    """Select the single highest semantic-version ContractRelease, fail-closed.
+
+    Orders strictly by canonical semantic version via ``semapact.versioning`` rather
+    than storage/UUID ordering. Raises ``ValueError`` if any release carries an
+    unparseable semantic version or if multiple distinct releases share the highest
+    semantic version.
+    """
+    if not releases:
+        return None
+
+    best_key: tuple[int, int, int] | None = None
+    best_releases: dict[str, _TRelease] = {}
+
+    for release in releases:
+        key = parse_semver_key(release.contract_version)
+        if best_key is None or key > best_key:
+            best_key = key
+            best_releases = {release.contract_release_id: release}
+        elif key == best_key:
+            best_releases[release.contract_release_id] = release
+
+    if len(best_releases) > 1:
+        ids = ", ".join(sorted(best_releases))
+        version_str = ".".join(str(part) for part in (best_key or ()))
+        raise ValueError(
+            f"Ambiguous latest Prod ContractRelease for version '{version_str}': "
+            f"multiple releases found ({ids})"
+        )
+
+    return next(iter(best_releases.values()))
 
 
 class BaselineKind(str, Enum):
@@ -236,7 +275,7 @@ def evaluate_dual_baseline(
                 f"got {type(main_contract).__name__}"
             )
         main_contract_id = str(main_contract.id or "").strip()
-        if main_contract_id and main_contract_id != contract_id:
+        if main_contract_id != contract_id:
             issues.append(
                 DualBaselineIssue(
                     code=DualBaselineReasonCode.BASELINE_CONTRACT_ID_MISMATCH,

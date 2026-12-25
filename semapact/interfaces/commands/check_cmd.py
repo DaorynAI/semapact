@@ -23,7 +23,10 @@ from semapact.approval import ApprovalRecord
 from semapact.contractops import ContractRelease
 from semapact.core.loader import ContractLoader
 from semapact.exceptions import ValidationError
-from semapact.governance import ProdDeploymentEvidence
+from semapact.governance import (
+    ProdDeploymentEvidence,
+    select_latest_contract_release,
+)
 from semapact.history.operational_registry import create_operational_check_history_store
 from semapact.interfaces.outcomes import ProcessOutcome, outcome_from_check_batch
 from semapact.reconciliation import (
@@ -145,7 +148,7 @@ def run_check_run(args: argparse.Namespace) -> CheckCommandResult:
         try:
             releases = approval_repo.list_contract_releases(contract_id)
             if releases:
-                prior_prod_release = releases[-1]
+                prior_prod_release = select_latest_contract_release(releases)
             else:
                 prod_history_verified_empty = True
         except Exception as exc:

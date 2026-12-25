@@ -597,3 +597,75 @@ def test_governance_dual_baseline_builtin_check_integrates_freshness_and_non_wea
     ).batch.results[0]
     assert res_stale.outcome is CheckOutcome.BLOCK
     assert res_stale.failure_class is CheckFailureClass.GOVERNANCE_POLICY
+
+
+def test_governance_policy_preserves_all_non_weakening_violations_without_dropping() -> None:
+    """Simultaneous REQUIRED_RELAXED + PHYSICAL_TYPE_NARROWED + PROPERTY_REMOVED must all be reported."""
+    base = _governed_contract()
+    mutated = _governed_contract(amount_required=False)
+    # Also narrow order_id physicalType and remove order_status property
+    orders_schema = mutated.schema_[0]
+    assert orders_schema.properties is not None
+    orders_schema.properties[0].physicalType = "varchar(16)"
+    orders_schema.properties = [
+        p for p in orders_schema.properties if p.name != "order_status"
+    ]
+
+    registry = build_builtin_check_registry(
+        BuiltinCheckInputs(base_contract=base, candidate_contract=mutated)
+    )
+    res = VerificationService(registry=registry).evaluate(
+        input_bindings=_binding(),
+        check_ids=["governance.policy"],
+    ).batch.results[0]
+
+    assert res.outcome is CheckOutcome.BLOCK
+    assert res.failure_class is CheckFailureClass.NON_WEAKENING_VIOLATION
+    pointer_rules = {p.rule_id for p in res.feedback_summary.pointers}
+    assert "REQUIRED_RELAXED" in pointer_rules
+    assert "PHYSICAL_TYPE_NARROWED" in pointer_rules
+    assert "PROPERTY_REMOVED" in pointer_rules
+
+
+def test_dual_baseline_non_weakening_still_attaches_concurrent_freshness_and_convergence_issues() -> None:
+    workflow = ReleaseWorkflowService()
+    prev = _governed_contract(version="1.0.0")
+    prev.name = "Orders prev"
+    bundle = workflow.assess(
+        prev,
+        _governed_contract(version="1.0.0"),
+        base_revision_ref="git:prev",
+        candidate_revision_ref="git:prod-1",
+    )
+    prod_release = ReleaseFinalizer().finalize(bundle)
+
+    # Candidate weakens quality rule AND Prod deployment is unconverged AND main is stale
+    reg = build_builtin_check_registry(
+        BuiltinCheckInputs(
+            candidate_contract=_governed_contract(
+                version=prod_release.contract_version,
+                quality_rules=[],
+            ),
+            main_contract=prod_release.to_contract(),
+            main_revision_ref="git:main-100",
+            prior_prod_release=prod_release,
+            prod_deployment_evidence=ProdDeploymentEvidence(
+                release_id=prod_release.contract_release_id,
+                deployment_status="SUCCEEDED",
+                reconciliation_status=RuntimeDriftStatus.DRIFT,
+            ),
+            freshness_main_revision_ref="git:main-999-moved",
+            freshness_prod_release_id=prod_release.contract_release_id,
+        )
+    )
+    res = VerificationService(registry=reg).evaluate(
+        input_bindings=_binding(),
+        check_ids=["governance.dual_baseline"],
+    ).batch.results[0]
+
+    assert res.outcome is CheckOutcome.BLOCK
+    assert res.failure_class is CheckFailureClass.NON_WEAKENING_VIOLATION
+    pointer_rules = {p.rule_id for p in res.feedback_summary.pointers}
+    assert "QUALITY_RULE_REMOVED" in pointer_rules
+    assert "PROD_DEPLOYMENT_NOT_CONVERGED" in pointer_rules
+    assert "STALE_MAIN_BASELINE" in pointer_rules

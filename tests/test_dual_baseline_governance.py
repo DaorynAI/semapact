@@ -25,6 +25,7 @@ from semapact.governance import (
     DualBaselineReasonCode,
     ProdDeploymentEvidence,
     evaluate_dual_baseline,
+    select_latest_contract_release,
     verify_dual_baseline_freshness,
 )
 from semapact.reconciliation import RuntimeDriftStatus
@@ -463,4 +464,61 @@ def test_stale_baseline_recheck_rejects_superseded_main_or_prod_baselines() -> N
     assert any(
         issue.code is DualBaselineReasonCode.STALE_PROD_BASELINE
         for issue in first_stale.issues
+    )
+
+
+def test_select_latest_contract_release_uses_semver_not_uuid_order_and_fails_closed() -> None:
+    rel_1 = _finalized_release(
+        base=_contract(version="1.0.0"),
+        candidate=_contract(version="1.0.0"),
+        base_ref="git:v1-base",
+        candidate_ref="git:v1",
+    )
+    rel_2 = _finalized_release(
+        base=_contract(version="1.9.0"),
+        candidate=_contract(version="1.9.0", include_extra_col=True),
+        base_ref="git:v1-9",
+        candidate_ref="git:v1-10",
+    )
+    rel_3 = _finalized_release(
+        base=_contract(version="2.0.0"),
+        candidate=_contract(version="2.0.0"),
+        base_ref="git:v2-base",
+        candidate_ref="git:v2",
+    )
+    # Deliberately pass unsorted / reversed / UUID-ordered sequences
+    assert select_latest_contract_release(()) is None
+    assert select_latest_contract_release((rel_3, rel_1, rel_2)) == rel_3
+    assert select_latest_contract_release((rel_1, rel_3, rel_2)) == rel_3
+    assert select_latest_contract_release((rel_2, rel_1)) == rel_2
+
+    # Unparseable semver fails closed
+    bad_ver = rel_1.model_copy(update={"contract_version": "not-semver"})
+    with pytest.raises(ValueError, match="semantic version"):
+        select_latest_contract_release((rel_1, bad_ver))
+
+    # Ambiguous duplicate max semver with different release IDs fails closed
+    dup_max = rel_3.model_copy(update={"contract_release_id": "different-release-id"})
+    with pytest.raises(ValueError, match="Ambiguous"):
+        select_latest_contract_release((rel_3, dup_max))
+
+
+def test_dual_baseline_flags_empty_main_contract_id_as_mismatch() -> None:
+    candidate = _contract(version="1.0.0", status="active")
+    main_empty_id = _contract(contract_id="", version="1.0.0", status="active")
+
+    assessment = evaluate_dual_baseline(
+        candidate_contract=candidate,
+        candidate_revision_ref="git:cand",
+        main_contract=main_empty_id,
+        main_revision_ref="git:main",
+        prior_prod_release=None,
+        initial_release=True,
+        prod_history_verified_empty=True,
+    )
+    assert assessment.decision is DecisionResult.BLOCK
+    assert any(
+        issue.code is DualBaselineReasonCode.BASELINE_CONTRACT_ID_MISMATCH
+        and issue.baseline is BaselineKind.PROTECTED_MAIN
+        for issue in assessment.issues
     )

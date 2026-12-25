@@ -10,6 +10,7 @@ from semapact.governance.dual_baseline import (
     PriorProdReleaseRef,
     ProdDeploymentEvidence,
     evaluate_dual_baseline,
+    select_latest_contract_release,
     verify_dual_baseline_freshness,
 )
 from semapact.governance.evaluator import evaluate_governance_decision
@@ -80,6 +81,7 @@ __all__ = [
     "evaluate_governance_decision",
     "evaluate_governance_gate",
     "enforce_governance_gate",
+    "select_latest_contract_release",
     "verify_dual_baseline_freshness",
     "PublicGovernanceModel",
     "PublicDecisionResult",
