@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from semapact.governance.gate import GovernanceGateResult
     from semapact.reconciliation.status import RuntimeDriftStatus
+    from semapact.verification.models import CheckExecutionBatch
 
 
 logger = logging.getLogger("semapact")
@@ -83,6 +84,48 @@ def outcome_from_reconciliation_status(status: RuntimeDriftStatus) -> ProcessOut
     if status is RuntimeDriftStatus.INDETERMINATE:
         return ProcessOutcome.RUNTIME_INDETERMINATE
     raise ValueError(f"Unsupported RuntimeDriftStatus: {status!r}")
+
+
+def outcome_from_check_batch(batch: CheckExecutionBatch) -> ProcessOutcome:
+    """Map an independent CheckExecutionBatch to its standardized ProcessOutcome."""
+    from semapact.verification.models import CheckFailureClass, CheckOutcome
+
+    overall = batch.overall_outcome
+    if overall is CheckOutcome.PASS:
+        return ProcessOutcome.SUCCESS
+
+    if overall is CheckOutcome.BLOCK:
+        blocking_classes = {
+            r.failure_class
+            for r in batch.results
+            if r.outcome is CheckOutcome.BLOCK
+        }
+        if blocking_classes & {
+            CheckFailureClass.GOVERNANCE_POLICY,
+            CheckFailureClass.NON_WEAKENING_VIOLATION,
+        }:
+            return ProcessOutcome.GOVERNANCE_BLOCKED
+        if blocking_classes & {
+            CheckFailureClass.SCHEMA_SYNTAX,
+            CheckFailureClass.ENVIRONMENT_PRECONDITION,
+        }:
+            return ProcessOutcome.VALIDATION_FAILED
+        return ProcessOutcome.GOVERNANCE_BLOCKED
+
+    if overall is CheckOutcome.FAIL:
+        fail_classes = {
+            r.failure_class
+            for r in batch.results
+            if r.outcome is CheckOutcome.FAIL
+        }
+        if CheckFailureClass.RUNTIME_SCHEMA_DRIFT in fail_classes:
+            return ProcessOutcome.RUNTIME_DRIFT
+        return ProcessOutcome.VALIDATION_FAILED
+
+    if overall in {CheckOutcome.INDETERMINATE, CheckOutcome.SKIPPED}:
+        return ProcessOutcome.RUNTIME_INDETERMINATE
+
+    raise ValueError(f"Unsupported CheckOutcome: {overall!r}")
 
 
 def outcome_from_exception(exc: BaseException) -> ProcessOutcome:

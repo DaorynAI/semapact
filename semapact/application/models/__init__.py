@@ -28,10 +28,14 @@ from semapact.application.models.validation import (
     FileValidationResult,
     RepositoryValidationResult,
 )
-from semapact.application.models.verification import VerificationReport
+from semapact.application.models.verification import (
+    BuiltinCheckInputs,
+    VerificationReport,
+)
 
 __all__ = [
     "BrokenHistoryReference",
+    "BuiltinCheckInputs",
     "ContractEvolution",
     "DeploymentBundle",
     "DeploymentExecutionResult",

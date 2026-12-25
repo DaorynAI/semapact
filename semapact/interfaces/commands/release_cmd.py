@@ -30,6 +30,9 @@ def run_release_assess(args: argparse.Namespace) -> dict[str, Any]:
         base_revision_ref=args.base_revision_ref,
         candidate_revision_ref=args.candidate_revision_ref,
         authority_reference=args.authority_reference,
+        activate_for_initial_release=bool(
+            getattr(args, "activate_for_initial_release", False)
+        ),
     )
     if args.bundle_out:
         _write_model_artifact(args.bundle_out, bundle)

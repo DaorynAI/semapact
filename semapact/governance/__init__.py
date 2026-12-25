@@ -1,5 +1,18 @@
 """SemaPact Governance Kernel package."""
 
+from semapact.governance.dual_baseline import (
+    BaselineEvaluationRecord,
+    BaselineFreshnessResult,
+    BaselineKind,
+    DualBaselineAssessment,
+    DualBaselineIssue,
+    DualBaselineReasonCode,
+    PriorProdReleaseRef,
+    ProdDeploymentEvidence,
+    evaluate_dual_baseline,
+    select_latest_contract_release,
+    verify_dual_baseline_freshness,
+)
 from semapact.governance.evaluator import evaluate_governance_decision
 from semapact.governance.gate import (
     GovernanceGateResult,
@@ -43,7 +56,15 @@ from semapact.governance_codes import (
 )
 
 __all__ = [
+    "BaselineEvaluationRecord",
+    "BaselineFreshnessResult",
+    "BaselineKind",
     "DecisionResult",
+    "DualBaselineAssessment",
+    "DualBaselineIssue",
+    "DualBaselineReasonCode",
+    "PriorProdReleaseRef",
+    "ProdDeploymentEvidence",
     "GovernanceReasonCode",
     "GovernanceSeverity",
     "GovernanceReasonDefinition",
@@ -56,9 +77,12 @@ __all__ = [
     "GovernanceModel",
     "GovernanceOperation",
     "GovernanceGateResult",
+    "evaluate_dual_baseline",
     "evaluate_governance_decision",
     "evaluate_governance_gate",
     "enforce_governance_gate",
+    "select_latest_contract_release",
+    "verify_dual_baseline_freshness",
     "PublicGovernanceModel",
     "PublicDecisionResult",
     "PublicRequiredVersionBump",
