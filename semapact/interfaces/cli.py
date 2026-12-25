@@ -578,6 +578,24 @@ def _build_parser() -> argparse.ArgumentParser:
         default=[],
         help="Specific quality rule ID to execute (repeatable)",
     )
+    check_run_parser.add_argument(
+        "--control-totals",
+        help="Path to trusted versioned Public Control-Totals contract (YAML/JSON) for source.recon",
+    )
+    check_run_parser.add_argument(
+        "--control-totals-snapshot",
+        help="Path to pinned Public Control-Totals snapshot JSON for source.recon",
+    )
+    check_run_parser.add_argument(
+        "--duckdb-path",
+        help="Path to read-only DuckDB database file for source.recon",
+    )
+    check_run_parser.add_argument(
+        "--source-recon-mandatory",
+        action="store_true",
+        default=False,
+        help="Fail closed with BLOCK (UNSUPPORTED_MANDATORY_CHECK) if source.recon lacks a supported driver",
+    )
     check_run_parser.add_argument("--data-slice", help="Exact data slice identifier bound to CheckResult")
     check_run_parser.add_argument("--environment", help="Target environment name (e.g. dev, tst, prd)")
     check_run_parser.add_argument("--runtime-run-id", help="External runtime/job execution ID")

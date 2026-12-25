@@ -95,6 +95,7 @@ def test_cli_check_list_outputs_deterministic_builtin_checks(monkeypatch, capsys
         "governance.policy",
         "odcs.lint",
         "runtime.readiness",
+        "source.recon",
         "dq.datacontract",
         "runtime.reconcile",
     ]
@@ -437,3 +438,166 @@ def test_cli_check_run_malformed_yaml_emits_structured_json_short_circuit_and_pe
     records = store.list_check_results(run_id="run-malformed-01")
     assert len(records) == 2
     assert {r.check_result.check_id for r in records} == {"odcs.lint", "dq.datacontract"}
+
+
+def test_cli_check_run_source_recon_duckdb_e2e_and_operational_history(
+    tmp_path,
+    monkeypatch,
+    capsys,
+) -> None:
+    import duckdb
+    import yaml
+
+    from semapact.verification import (
+        ComparisonMode,
+        ControlTotalExpectation,
+        ControlTotalMetricType,
+        ControlTotalsContract,
+        ControlTotalSnapshot,
+    )
+
+    db_file = tmp_path / "recon.duckdb"
+    con = duckdb.connect(str(db_file))
+    try:
+        con.execute("CREATE TABLE dp_orders (order_id VARCHAR, amount DOUBLE)")
+        con.execute("INSERT INTO dp_orders VALUES ('o1', 100.0), ('o2', 200.0)")
+    finally:
+        con.close()
+
+    ct = ControlTotalsContract(
+        contract_id="orders-dp",
+        target_asset="dp_orders",
+        data_slice="2026-12-25",
+        expectations=(
+            ControlTotalExpectation(
+                expectation_id="row_count",
+                metric_type=ControlTotalMetricType.ROW_COUNT,
+                comparison=ComparisonMode.EXACT,
+            ),
+            ControlTotalExpectation(
+                expectation_id="sum_amount",
+                metric_type=ControlTotalMetricType.SUM_AGGREGATE,
+                column="amount",
+                comparison=ComparisonMode.ABS_TOL,
+                abs_tol=1e-4,
+            ),
+        ),
+    )
+    ct_path = tmp_path / "control_totals.yaml"
+    ct_path.write_text(
+        yaml.safe_dump(ct.model_dump(mode="json"), sort_keys=True),
+        encoding="utf-8",
+    )
+
+    good_snap = ControlTotalSnapshot(
+        contract_id="orders-dp",
+        data_slice="2026-12-25",
+        captured_at=datetime(2026, 12, 25, 0, 0, tzinfo=UTC),
+        totals={"row_count": 2.0, "sum_amount": 300.0},
+    ).with_computed_digest()
+    good_snap_path = tmp_path / "snap_good.json"
+    good_snap_path.write_text(good_snap.model_dump_json(), encoding="utf-8")
+
+    ops_uri = f"sqlite:///{tmp_path / 'recon_ops.sqlite'}"
+    code, out, err = _run_cli(
+        monkeypatch,
+        capsys,
+        [
+            "check",
+            "run",
+            "--check",
+            "source.recon",
+            "--control-totals",
+            str(ct_path),
+            "--control-totals-snapshot",
+            str(good_snap_path),
+            "--duckdb-path",
+            str(db_file),
+            "--candidate-revision-ref",
+            "git:cand-recon-1",
+            "--data-slice",
+            "2026-12-25",
+            "--run-id",
+            "run-recon-001",
+            "--operational-history",
+            ops_uri,
+            "--output",
+            "json",
+        ],
+    )
+    assert code == int(CliExitCode.SUCCESS), err
+    payload = json.loads(out)
+    assert payload["overall_outcome"] == "PASS"
+    assert payload["results"][0]["check_id"] == "source.recon"
+    assert len(payload["persisted_record_ids"]) == 1
+
+    store = create_operational_check_history_store(ops_uri)
+    assert store is not None
+    records = store.list_check_results(run_id="run-recon-001")
+    assert len(records) == 1
+    assert records[0].check_result.check_id == "source.recon"
+
+    # Mandatory with no driver/path -> BLOCK + UNSUPPORTED_MANDATORY_CHECK (exit code GOVERNANCE_BLOCKED)
+    code_block, out_block, _ = _run_cli(
+        monkeypatch,
+        capsys,
+        [
+            "check",
+            "run",
+            "--check",
+            "source.recon",
+            "--control-totals",
+            str(ct_path),
+            "--control-totals-snapshot",
+            str(good_snap_path),
+            "--source-recon-mandatory",
+            "--candidate-revision-ref",
+            "git:cand-recon-2",
+            "--data-slice",
+            "2026-12-25",
+            "--output",
+            "json",
+        ],
+    )
+    assert code_block == int(CliExitCode.GOVERNANCE_BLOCKED)
+    block_payload = json.loads(out_block)
+    assert block_payload["overall_outcome"] == "BLOCK"
+    assert block_payload["results"][0]["failure_class"] == "UNSUPPORTED_MANDATORY_CHECK"
+
+    # Mismatched snapshot -> FAIL + CONTROL_TOTALS_MISMATCH (exit code VALIDATION_FAILED)
+    bad_snap = ControlTotalSnapshot(
+        contract_id="orders-dp",
+        data_slice="2026-12-25",
+        captured_at=datetime(2026, 12, 25, 0, 0, tzinfo=UTC),
+        totals={"row_count": 99.0, "sum_amount": 300.0},
+    ).with_computed_digest()
+    bad_snap_path = tmp_path / "snap_bad.json"
+    bad_snap_path.write_text(bad_snap.model_dump_json(), encoding="utf-8")
+
+    code_fail, out_fail, _ = _run_cli(
+        monkeypatch,
+        capsys,
+        [
+            "check",
+            "run",
+            "--check",
+            "source.recon",
+            "--control-totals",
+            str(ct_path),
+            "--control-totals-snapshot",
+            str(bad_snap_path),
+            "--duckdb-path",
+            str(db_file),
+            "--candidate-revision-ref",
+            "git:cand-recon-3",
+            "--data-slice",
+            "2026-12-25",
+            "--output",
+            "json",
+        ],
+    )
+    assert code_fail == int(CliExitCode.VALIDATION_FAILED)
+    fail_payload = json.loads(out_fail)
+    assert fail_payload["overall_outcome"] == "FAIL"
+    assert fail_payload["results"][0]["failure_class"] == "CONTROL_TOTALS_MISMATCH"
+    assert fail_payload["results"][0]["feedback_summary"]["pointers"]

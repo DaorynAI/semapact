@@ -1,5 +1,21 @@
 """Independent verification check contracts, tiered execution, and redaction."""
 
+from semapact.verification.control_totals import (
+    ComparisonMode,
+    ConservationTerm,
+    ControlTotalExpectation,
+    ControlTotalMetricType,
+    ControlTotalsContract,
+    ControlTotalSnapshot,
+    ReferenceSourceSpec,
+    assert_readonly_select_sql,
+    build_control_total_select_sql,
+    load_control_totals_contract,
+    load_control_totals_snapshot,
+    validate_qualified_sql_identifier,
+    validate_slice_predicate,
+    validate_sql_column_identifier,
+)
 from semapact.verification.datacontract_dq import (
     MIN_DATACONTRACT_CLI_VERSION,
     DataContractCLICompatibility,
@@ -44,6 +60,12 @@ from semapact.verification.registry import (
     CheckTrustSource,
     RawCheckOutcome,
 )
+from semapact.verification.source_recon import (
+    ControlTotalsMetricReader,
+    MetricObservation,
+    UnsupportedMetricError,
+    evaluate_control_totals,
+)
 
 __all__ = [
     "AgentFeedbackSummary",
@@ -59,6 +81,13 @@ __all__ = [
     "CheckSpec",
     "CheckTier",
     "CheckTrustSource",
+    "ComparisonMode",
+    "ConservationTerm",
+    "ControlTotalExpectation",
+    "ControlTotalMetricType",
+    "ControlTotalsContract",
+    "ControlTotalsMetricReader",
+    "ControlTotalSnapshot",
     "DataContractCLICompatibility",
     "DataContractDQConfig",
     "DeclaredQualityRule",
@@ -70,16 +99,27 @@ __all__ = [
     "MAX_POINTER_LOCATION_CHARS",
     "MAX_POINTER_RULE_ID_CHARS",
     "MIN_DATACONTRACT_CLI_VERSION",
+    "MetricObservation",
     "RawCheckOutcome",
+    "ReferenceSourceSpec",
     "TieredCheckExecutor",
+    "UnsupportedMetricError",
+    "assert_readonly_select_sql",
     "build_check_result",
+    "build_control_total_select_sql",
     "compute_check_fingerprint",
+    "evaluate_control_totals",
     "execute_datacontract_dq_check",
     "extract_declared_executable_quality_rules",
+    "load_control_totals_contract",
+    "load_control_totals_snapshot",
     "parse_version_tuple",
     "redact_payload",
     "redact_text",
     "serialize_check_result",
     "truncate_bounded_text",
+    "validate_qualified_sql_identifier",
+    "validate_slice_predicate",
+    "validate_sql_column_identifier",
     "verify_datacontract_cli_compatibility",
 ]
