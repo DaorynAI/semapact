@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from enum import Enum
@@ -10,14 +9,13 @@ from typing import Any
 
 from semapact.exceptions import ValidationError
 from semapact.verification.models import (
+    _CHECK_ID_RE,
     CheckFailureClass,
     CheckInputBinding,
     CheckOutcome,
     CheckTier,
     FeedbackPointer,
 )
-
-_CHECK_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
 
 
 class CheckTrustSource(str, Enum):

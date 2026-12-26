@@ -223,6 +223,11 @@ class AgentFeedbackSummary(VerificationModel):
             raise ValueError(
                 f"feedback summary exceeds hard cap ({MAX_FEEDBACK_SUMMARY_CHARS} chars)"
             )
+        if contains_unredacted_secrets(cleaned):
+            raise ValueError(
+                "AgentFeedbackSummary summary must not contain unredacted secrets; "
+                "route through build_check_result / redact_text"
+            )
         return cleaned
 
     @field_validator("pointers")
@@ -246,6 +251,15 @@ class AgentFeedbackSummary(VerificationModel):
             if len(ptr.hint) > MAX_POINTER_HINT_CHARS:
                 raise ValueError(
                     f"feedback pointer hint exceeds hard cap ({MAX_POINTER_HINT_CHARS} chars)"
+                )
+            if (
+                contains_unredacted_secrets(ptr.location)
+                or (ptr.rule_id is not None and contains_unredacted_secrets(ptr.rule_id))
+                or contains_unredacted_secrets(ptr.hint)
+            ):
+                raise ValueError(
+                    "AgentFeedbackSummary pointers must not contain unredacted secrets; "
+                    "route through build_check_result / redact_text"
                 )
         return value
 
