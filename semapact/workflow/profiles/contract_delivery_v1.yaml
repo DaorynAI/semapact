@@ -1,0 +1,64 @@
+schema_version: "1.0"
+workflow_id: contract-delivery-v1
+version: 1.0.0
+description: Trusted contract-grounded delivery workflow with L0/L1/L2 verification, async review wait, and Test staging gate.
+entry_step: implement_change
+budgets:
+  max_total_attempts: 6
+  max_back_edges: 3
+  max_wall_time_seconds: 3600
+  max_token_budget: 200000
+  max_cloud_compute_seconds: 600
+steps:
+  - step_id: implement_change
+    kind: task
+    description: Edit candidate ODCS contract and companion SQL/pipeline artifacts within isolated workspace.
+    allowed_actions:
+      - edit_contract
+      - edit_companion_sql
+    exit_checks:
+      - odcs.lint
+      - governance.policy
+    max_attempts: 3
+    on_pass: verify_candidate
+    on_fail: implement_change
+    on_block: BLOCKED
+
+  - step_id: verify_candidate
+    kind: gate
+    description: Run independent L0/L1 governance and read-only source control-totals verification.
+    checks:
+      - odcs.lint
+      - governance.policy
+      - governance.dual_baseline
+      - source.recon
+    required_operation: PROPOSE
+    on_pass: await_ci_or_review
+    on_fail: implement_change
+    on_block: BLOCKED
+
+  - step_id: await_ci_or_review
+    kind: wait
+    description: Yield asynchronously for protected CI verification or independent human review events.
+    expected_event_types:
+      - ci.completed
+      - review.approved
+    timeout_seconds: 1800
+    preserve_attempt_budget: true
+    on_event: stage_test
+    on_timeout: BLOCKED
+    on_cancel: ABORTED
+
+  - step_id: stage_test
+    kind: gate
+    description: Independently verify staged Test runtime convergence, delegated DQ, and PUBLISH approval binding.
+    checks:
+      - runtime.reconcile
+      - dq.datacontract
+      - governance.approval
+    allowed_actions:
+      - stage_test_candidate
+    required_operation: PUBLISH
+    on_pass: COMPLETED
+    on_fail: implement_change
+    on_block: BLOCKED

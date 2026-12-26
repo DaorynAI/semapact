@@ -155,10 +155,14 @@ files = [
   "semapact/runtime",
   "semapact/verification",
   "semapact/versioning.py",
+  "semapact/workflow",
 ]
 
 [tool.setuptools.packages.find]
 include = ["semapact*"]
+
+[tool.setuptools.package-data]
+"semapact.workflow" = ["profiles/*.yaml"]
 
 [tool.setuptools_scm]
 fallback_version = "0.0.dev0"

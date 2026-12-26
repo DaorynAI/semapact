@@ -27,6 +27,10 @@ from semapact.verification.redaction import (
 _CHECK_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
 _SHA256_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 
+# Public single-authority aliases for cross-domain reuse.
+CHECK_ID_RE = _CHECK_ID_RE
+SHA256_RE = _SHA256_RE
+
 
 class VerificationModel(BaseModel):
     """Shared frozen base for verification domain DTOs."""

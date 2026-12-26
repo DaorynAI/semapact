@@ -32,6 +32,10 @@ from semapact.application.models.verification import (
     BuiltinCheckInputs,
     VerificationReport,
 )
+from semapact.application.models.workflow import (
+    WorkflowLintOutcome,
+    WorkflowProfileSummary,
+)
 
 __all__ = [
     "BrokenHistoryReference",
@@ -55,4 +59,6 @@ __all__ = [
     "RepositoryValidationResult",
     "RuntimeReconciliation",
     "VerificationReport",
+    "WorkflowLintOutcome",
+    "WorkflowProfileSummary",
 ]

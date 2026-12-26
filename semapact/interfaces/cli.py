@@ -612,6 +612,72 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Output format (default: text)",
     )
 
+    workflow_parser = subparsers.add_parser(
+        "workflow",
+        help="List, lint, and render trusted declarative workflow definitions",
+    )
+    workflow_subparsers = workflow_parser.add_subparsers(
+        dest="workflow_command", required=True
+    )
+
+    wf_list_parser = workflow_subparsers.add_parser(
+        "list-profiles",
+        help="List allowlisted built-in trusted workflow profiles",
+    )
+    wf_list_parser.add_argument(
+        "--output",
+        choices=["text", "json"],
+        default="text",
+        help="Output format (default: text)",
+    )
+
+    def _add_workflow_source_args(subparser: argparse.ArgumentParser) -> None:
+        subparser.add_argument(
+            "--profile",
+            help="Allowlisted built-in workflow profile name (e.g. contract-delivery-v1)",
+        )
+        subparser.add_argument(
+            "--git-ref",
+            help="Allowlisted protected Git ref or reachable commit SHA (requires --path)",
+        )
+        subparser.add_argument(
+            "--path",
+            help="Repository-relative YAML workflow path used with --git-ref",
+        )
+        subparser.add_argument(
+            "--repo-root",
+            default=".",
+            help="Git repository root used with --git-ref (default: current directory)",
+        )
+        subparser.add_argument(
+            "--file",
+            help="Offline local workflow YAML file for PR linting/rendering (unpinned)",
+        )
+
+    wf_lint_parser = workflow_subparsers.add_parser(
+        "lint",
+        help="Validate a trusted workflow profile, protected Git revision, or offline file",
+    )
+    _add_workflow_source_args(wf_lint_parser)
+    wf_lint_parser.add_argument(
+        "--output",
+        choices=["text", "json"],
+        default="text",
+        help="Output format (default: text)",
+    )
+
+    wf_render_parser = workflow_subparsers.add_parser(
+        "render",
+        help="Render a validated workflow deterministically as text, JSON, or Mermaid",
+    )
+    _add_workflow_source_args(wf_render_parser)
+    wf_render_parser.add_argument(
+        "--format",
+        choices=["text", "json", "mermaid"],
+        default="text",
+        help="Render output format (default: text)",
+    )
+
 
     doctor_parser = subparsers.add_parser(
         "doctor",
@@ -957,6 +1023,25 @@ def main() -> int:
                 parser.error(f"Unknown check command: {args.check_command}")
             print(check_result.output)
             return int(exit_code_from_outcome(check_result.outcome))
+
+        if args.command == "workflow":
+            from semapact.interfaces.commands.workflow_cmd import (
+                run_workflow_lint,
+                run_workflow_list_profiles,
+                run_workflow_render,
+            )
+            from semapact.interfaces.outcomes import exit_code_from_outcome
+
+            if args.workflow_command == "list-profiles":
+                wf_result = run_workflow_list_profiles(args)
+            elif args.workflow_command == "lint":
+                wf_result = run_workflow_lint(args)
+            elif args.workflow_command == "render":
+                wf_result = run_workflow_render(args)
+            else:
+                parser.error(f"Unknown workflow command: {args.workflow_command}")
+            print(wf_result.output)
+            return int(exit_code_from_outcome(wf_result.outcome))
 
         from semapact.interfaces.outcomes import CliExitCode
         parser.error(f"Unknown command: {args.command}")
