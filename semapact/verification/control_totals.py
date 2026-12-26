@@ -704,7 +704,7 @@ def build_control_total_select_sql(
         if not terms:
             raise ValidationError("CONSERVATION_SUM requires terms")
         expr_parts = [
-            f"({repr(float(term.coefficient))} * CAST({_quote_column(term.column, quote_char)} AS DOUBLE))"
+            f"({repr(float(term.coefficient))} * COALESCE(CAST({_quote_column(term.column, quote_char)} AS DOUBLE), 0.0))"
             for term in terms
         ]
         sum_expr = " + ".join(expr_parts)

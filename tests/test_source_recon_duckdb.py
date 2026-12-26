@@ -528,3 +528,71 @@ def test_duckdb_t4_injection_unmapped_and_null_duid_orphans_fails() -> None:
         assert any(p.rule_id == "CONTROL_TOTALS_ORPHAN_KEY_COUNT" for p in raw.pointers)
     finally:
         con.close()
+
+
+def test_duckdb_t3_conservation_sum_handles_null_bdu_columns_and_fails_empty_slice() -> None:
+    """P0 regression: NULL discharge/charge in single-sided BDU rows must coalesce to 0.0, while empty slice still fails closed."""
+    con = duckdb.connect(":memory:")
+    try:
+        con.execute(
+            """
+            CREATE TABLE bdu_dispatch_nulls (
+                interval_ts TIMESTAMP,
+                duid VARCHAR,
+                generated_mw DOUBLE,
+                discharge_mw DOUBLE,
+                charge_mw DOUBLE
+            );
+            INSERT INTO bdu_dispatch_nulls VALUES
+                (TIMESTAMP '2024-08-04 00:05:00', 'BDU1',  60.0, 60.0, NULL),
+                (TIMESTAMP '2024-08-04 00:10:00', 'BDU1', -36.0, NULL, 36.0),
+                (TIMESTAMP '2024-08-04 00:15:00', 'GEN1', 120.0, 120.0, NULL);
+            """
+        )
+
+        clean_contract = ControlTotalsContract(
+            contract_id="aemo-dp",
+            target_asset="bdu_dispatch_nulls",
+            data_slice="2024-08-04",
+            expectations=(
+                ControlTotalExpectation(
+                    expectation_id="bdu_null_safe_conservation",
+                    metric_type=ControlTotalMetricType.CONSERVATION_SUM,
+                    terms=(
+                        ConservationTerm(column="discharge_mw", coefficient=1.0),
+                        ConservationTerm(column="charge_mw", coefficient=-1.0),
+                        ConservationTerm(column="generated_mw", coefficient=-1.0),
+                    ),
+                    comparison=ComparisonMode.ABS_TOL,
+                    abs_tol=1e-6,
+                    expected_value=0.0,
+                ),
+            ),
+        )
+        reader = DuckDBControlTotalsReader(connection=con)
+        clean_res = evaluate_control_totals(
+            control_totals=clean_contract,
+            input_bindings=_binding(),
+            reader=reader,
+        )
+        assert clean_res.outcome is CheckOutcome.PASS
+        assert clean_res.evidence["expectations"][0]["observed_value"] == pytest.approx(0.0)
+
+        # Empty slice (0 matching rows) must still return NULL and fail closed
+        empty_slice_contract = ControlTotalsContract(
+            contract_id="aemo-dp",
+            target_asset="bdu_dispatch_nulls",
+            data_slice="2024-08-04",
+            slice_predicate="duid = 'NON_EXISTENT'",
+            expectations=clean_contract.expectations,
+        )
+        empty_res = evaluate_control_totals(
+            control_totals=empty_slice_contract,
+            input_bindings=_binding(),
+            reader=reader,
+        )
+        assert empty_res.outcome is CheckOutcome.FAIL
+        assert empty_res.failure_class is CheckFailureClass.CONTROL_TOTALS_MISMATCH
+        assert empty_res.evidence["expectations"][0]["observed_value"] is None
+    finally:
+        con.close()

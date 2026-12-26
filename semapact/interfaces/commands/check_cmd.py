@@ -126,19 +126,12 @@ def run_check_run(args: argparse.Namespace) -> CheckCommandResult:
     )
     control_totals_path = getattr(args, "control_totals", None)
     control_totals_snapshot_path = getattr(args, "control_totals_snapshot", None)
-    control_totals_contract: ControlTotalsContract | None = (
-        load_control_totals_contract(control_totals_path)
-        if control_totals_path
-        else None
-    )
-    control_totals_snapshot: ControlTotalSnapshot | None = (
-        load_control_totals_snapshot(control_totals_snapshot_path)
-        if control_totals_snapshot_path
-        else None
-    )
 
     explicit_contract_id = getattr(args, "contract_id", None)
     includes_odcs_lint = run_all or (check_ids is not None and "odcs.lint" in check_ids)
+    includes_source_recon = run_all or (
+        check_ids is not None and "source.recon" in check_ids
+    )
     can_defer_candidate_load = includes_odcs_lint and (
         bool(str(explicit_contract_id or "").strip()) or bundle is not None
     )
@@ -153,6 +146,34 @@ def run_check_run(args: argparse.Namespace) -> CheckCommandResult:
             # Defer malformed candidate load failure into L0_STATIC odcs.lint so
             # VerificationService emits structured JSON, persists history, and short-circuits L1/L2.
             candidate_contract = None
+
+    has_other_contract_id_source = (
+        bool(str(explicit_contract_id or "").strip())
+        or (candidate_contract is not None and bool(str(candidate_contract.id or "").strip()))
+        or bundle is not None
+    )
+    control_totals_contract: ControlTotalsContract | None = None
+    if control_totals_path and (includes_source_recon or not has_other_contract_id_source):
+        try:
+            control_totals_contract = load_control_totals_contract(control_totals_path)
+        except Exception:
+            if not (includes_source_recon and has_other_contract_id_source):
+                raise
+            # Defer malformed control-totals load failure into L1_LOCAL_EXEC source.recon
+            # so VerificationService emits structured BLOCK JSON, short-circuits L2, and persists history.
+            control_totals_contract = None
+
+    control_totals_snapshot: ControlTotalSnapshot | None = None
+    if control_totals_snapshot_path and includes_source_recon:
+        try:
+            control_totals_snapshot = load_control_totals_snapshot(
+                control_totals_snapshot_path
+            )
+        except Exception:
+            if not (has_other_contract_id_source or control_totals_contract is not None):
+                raise
+            # Defer tampered/malformed snapshot load failure into L1_LOCAL_EXEC source.recon.
+            control_totals_snapshot = None
 
     base_contract = loader.load(base_path) if base_path else None
     main_contract = loader.load(main_base_path) if main_base_path else None
@@ -324,14 +345,22 @@ def _build_control_totals_reader(
     args: argparse.Namespace,
 ) -> ControlTotalsMetricReader | None:
     duckdb_path = getattr(args, "duckdb_path", None)
+    platform = str(getattr(args, "platform", None) or "").strip().casefold()
+    warehouse_id = getattr(args, "warehouse_id", None)
+    has_databricks_driver = platform == "databricks" and bool(warehouse_id)
+
+    if duckdb_path and has_databricks_driver:
+        raise ValidationError(
+            "--duckdb-path and Databricks (--platform databricks --warehouse-id) "
+            "are mutually exclusive drivers for source.recon"
+        )
+
     if duckdb_path:
         from semapact.platforms.duckdb.control_totals import DuckDBControlTotalsReader
 
         return DuckDBControlTotalsReader(duckdb_path=duckdb_path)
 
-    platform = str(getattr(args, "platform", None) or "").strip().casefold()
-    warehouse_id = getattr(args, "warehouse_id", None)
-    if platform == "databricks" and warehouse_id:
+    if has_databricks_driver:
         from semapact.platforms.databricks.configuration import (
             create_configured_databricks_workspace_client,
         )
@@ -359,6 +388,8 @@ def _build_companion_digests(
         if not raw_path:
             continue
         file_path = Path(raw_path)
+        if not file_path.is_file():
+            continue
         digest = hashlib.sha256(file_path.read_bytes()).hexdigest()
         bindings.append(
             ArtifactDigestBinding(

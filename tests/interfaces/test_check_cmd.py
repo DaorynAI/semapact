@@ -601,3 +601,163 @@ def test_cli_check_run_source_recon_duckdb_e2e_and_operational_history(
     assert fail_payload["overall_outcome"] == "FAIL"
     assert fail_payload["results"][0]["failure_class"] == "CONTROL_TOTALS_MISMATCH"
     assert fail_payload["results"][0]["feedback_summary"]["pointers"]
+
+
+def test_cli_check_run_source_recon_defers_tampered_snapshot_and_malformed_contract_to_structured_block(
+    tmp_path,
+    monkeypatch,
+    capsys,
+) -> None:
+    """P1 regression: tampered snapshot or malformed control-totals emits structured BLOCK JSON, short-circuits L2, and persists history."""
+    import duckdb
+    import yaml
+
+    from semapact.verification import (
+        ComparisonMode,
+        ControlTotalExpectation,
+        ControlTotalMetricType,
+        ControlTotalsContract,
+        ControlTotalSnapshot,
+    )
+
+    db_file = tmp_path / "recon_defer.duckdb"
+    con = duckdb.connect(str(db_file))
+    try:
+        con.execute("CREATE TABLE dp_orders (order_id VARCHAR, amount DOUBLE)")
+        con.execute("INSERT INTO dp_orders VALUES ('o1', 100.0)")
+    finally:
+        con.close()
+
+    ct = ControlTotalsContract(
+        contract_id="orders-dp",
+        target_asset="dp_orders",
+        data_slice="2026-12-25",
+        expectations=(
+            ControlTotalExpectation(
+                expectation_id="row_count",
+                metric_type=ControlTotalMetricType.ROW_COUNT,
+                comparison=ComparisonMode.EXACT,
+            ),
+        ),
+    )
+    ct_path = tmp_path / "ct.yaml"
+    ct_path.write_text(
+        yaml.safe_dump(ct.model_dump(mode="json"), sort_keys=True),
+        encoding="utf-8",
+    )
+
+    # 1. Tampered snapshot digest -> structured BLOCK JSON + L2 short-circuit + SQLite history
+    tampered_snap = ControlTotalSnapshot(
+        contract_id="orders-dp",
+        data_slice="2026-12-25",
+        captured_at=datetime(2026, 12, 25, 0, 0, tzinfo=UTC),
+        totals={"row_count": 1.0},
+    ).with_computed_digest()
+    raw_snap_dict = tampered_snap.model_dump(mode="json")
+    raw_snap_dict["totals"]["row_count"] = 999.0  # tamper after digest
+    tampered_snap_path = tmp_path / "tampered_snap.json"
+    tampered_snap_path.write_text(json.dumps(raw_snap_dict), encoding="utf-8")
+
+    ops_uri = f"sqlite:///{tmp_path / 'tampered_ops.sqlite'}"
+    code, out, _ = _run_cli(
+        monkeypatch,
+        capsys,
+        [
+            "check",
+            "run",
+            "--check",
+            "source.recon",
+            "--check",
+            "dq.datacontract",
+            "--control-totals",
+            str(ct_path),
+            "--control-totals-snapshot",
+            str(tampered_snap_path),
+            "--duckdb-path",
+            str(db_file),
+            "--candidate-revision-ref",
+            "git:cand-tampered",
+            "--data-slice",
+            "2026-12-25",
+            "--run-id",
+            "run-tampered-snap",
+            "--operational-history",
+            ops_uri,
+            "--output",
+            "json",
+        ],
+    )
+    assert code == int(CliExitCode.GOVERNANCE_BLOCKED)
+    payload = json.loads(out)
+    assert payload["overall_outcome"] == "BLOCK"
+    assert payload["short_circuited_at_tier"] == "L1_LOCAL_EXEC"
+    by_id = {r["check_id"]: r for r in payload["results"]}
+    assert by_id["source.recon"]["outcome"] == "BLOCK"
+    assert any(
+        p["rule_id"] == "CONTROL_TOTALS_SNAPSHOT_LOAD_FAILED"
+        for p in by_id["source.recon"]["feedback_summary"]["pointers"]
+    )
+    assert by_id["dq.datacontract"]["outcome"] == "SKIPPED"
+    assert by_id["dq.datacontract"]["failure_class"] == "SHORT_CIRCUITED"
+
+    store = create_operational_check_history_store(ops_uri)
+    assert store is not None
+    records = store.list_check_results(run_id="run-tampered-snap")
+    assert len(records) == 2
+
+    # 2. Malformed control-totals file with explicit --contract-id -> structured BLOCK JSON
+    broken_ct = tmp_path / "broken_ct.yaml"
+    broken_ct.write_text("contract_id: [unclosed\n", encoding="utf-8")
+    code_ct, out_ct, _ = _run_cli(
+        monkeypatch,
+        capsys,
+        [
+            "check",
+            "run",
+            "--check",
+            "source.recon",
+            "--contract-id",
+            "orders-dp",
+            "--control-totals",
+            str(broken_ct),
+            "--duckdb-path",
+            str(db_file),
+            "--candidate-revision-ref",
+            "git:cand-broken-ct",
+            "--output",
+            "json",
+        ],
+    )
+    assert code_ct == int(CliExitCode.GOVERNANCE_BLOCKED)
+    ct_payload = json.loads(out_ct)
+    assert ct_payload["overall_outcome"] == "BLOCK"
+    assert any(
+        p["rule_id"] == "CONTROL_TOTALS_LOAD_FAILED"
+        for p in ct_payload["results"][0]["feedback_summary"]["pointers"]
+    )
+
+    # 3. Dual driver mutual exclusion (--duckdb-path + --platform databricks --warehouse-id) fails closed
+    code_dual, _, err_dual = _run_cli(
+        monkeypatch,
+        capsys,
+        [
+            "check",
+            "run",
+            "--check",
+            "source.recon",
+            "--control-totals",
+            str(ct_path),
+            "--duckdb-path",
+            str(db_file),
+            "--platform",
+            "databricks",
+            "--warehouse-id",
+            "wh-123",
+            "--candidate-revision-ref",
+            "git:cand-dual",
+            "--output",
+            "json",
+        ],
+    )
+    assert code_dual == int(CliExitCode.VALIDATION_FAILED)
+    assert "mutually exclusive" in err_dual.lower() or "duckdb" in err_dual.lower()
