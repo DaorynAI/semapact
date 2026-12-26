@@ -96,20 +96,43 @@ def run_check_list(args: argparse.Namespace) -> CheckCommandResult:
     return CheckCommandResult(output=rendered, outcome=ProcessOutcome.SUCCESS)
 
 
-def run_check_run(args: argparse.Namespace) -> CheckCommandResult:
-    """Execute one or more built-in independent checks through VerificationService."""
+@dataclass(frozen=True, slots=True)
+class _LoadedCheckArtifacts:
+    """Loaded contract, release, approval, and control-totals inputs for one CLI check run."""
+
+    candidate_path: str | None
+    candidate_contract: Any
+    base_path: str | None
+    base_contract: Any
+    main_contract: Any
+    bundle: ReleaseBundle | None
+    approval: ApprovalRecord | None
+    approval_repo: Any
+    control_totals_path: str | None
+    control_totals_contract: ControlTotalsContract | None
+    control_totals_snapshot_path: str | None
+    control_totals_snapshot: ControlTotalSnapshot | None
+
+
+def _parse_requested_checks(
+    args: argparse.Namespace,
+) -> tuple[bool, tuple[str, ...] | None]:
     requested_checks = tuple(getattr(args, "check", None) or ())
     run_all = bool(getattr(args, "all", False))
     if run_all and requested_checks:
         raise ValidationError("--all is mutually exclusive with --check")
     if not run_all and not requested_checks:
         raise ValidationError("Specify at least one --check <id> or pass --all")
+    return run_all, (None if run_all else requested_checks)
 
-    check_ids = None if run_all else requested_checks
 
-    loader = ContractLoader(
-        runtime_context=getattr(args, "runtime_context", "auto") or "auto"
-    )
+def _load_check_artifacts(
+    args: argparse.Namespace,
+    *,
+    loader: ContractLoader,
+    run_all: bool,
+    check_ids: tuple[str, ...] | None,
+) -> _LoadedCheckArtifacts:
     candidate_path = getattr(args, "candidate", None)
     base_path = getattr(args, "base", None)
     main_base_path = getattr(args, "main_base", None)
@@ -169,67 +192,93 @@ def run_check_run(args: argparse.Namespace) -> CheckCommandResult:
 
         approval_repo = GitWorkingTreeHistoryRepository(repository_root)
 
-    contract_id = _resolve_contract_id(
-        explicit=explicit_contract_id,
+    return _LoadedCheckArtifacts(
+        candidate_path=candidate_path,
         candidate_contract=candidate_contract,
+        base_path=base_path,
+        base_contract=base_contract,
+        main_contract=main_contract,
         bundle=bundle,
+        approval=approval,
+        approval_repo=approval_repo,
+        control_totals_path=control_totals_path,
         control_totals_contract=control_totals_contract,
+        control_totals_snapshot_path=control_totals_snapshot_path,
+        control_totals_snapshot=control_totals_snapshot,
     )
 
-    # Resolve prior Prod ContractRelease (explicit artifact or ledger query)
-    prior_prod_release: ContractRelease | None = None
-    prod_history_verified_empty = False
-    prod_baseline_error: str | None = None
+
+def _resolve_prior_prod_baseline(
+    args: argparse.Namespace,
+    *,
+    contract_id: str,
+    approval_repo: Any,
+    run_all: bool,
+    check_ids: tuple[str, ...] | None,
+) -> tuple[ContractRelease | None, bool, str | None]:
+    """Resolve prior Prod ContractRelease from explicit artifact or repo ledger."""
     prod_release_path = getattr(args, "prod_release", None)
     if prod_release_path:
-        prior_prod_release = _load_json_model(prod_release_path, ContractRelease)
-    elif approval_repo is not None and (
+        return _load_json_model(prod_release_path, ContractRelease), False, None
+    if approval_repo is None or not (
         run_all or (check_ids is not None and "governance.dual_baseline" in check_ids)
     ):
-        try:
-            releases = approval_repo.list_contract_releases(contract_id)
-            if releases:
-                prior_prod_release = select_latest_contract_release(releases)
-            else:
-                prod_history_verified_empty = True
-        except Exception as exc:
-            prod_baseline_error = str(exc)
+        return None, False, None
+    try:
+        releases = approval_repo.list_contract_releases(contract_id)
+        if releases:
+            return select_latest_contract_release(releases), False, None
+        return None, True, None
+    except Exception as exc:
+        return None, False, str(exc)
 
+
+def _build_builtin_check_inputs(
+    args: argparse.Namespace,
+    *,
+    artifacts: _LoadedCheckArtifacts,
+    contract_id: str,
+    run_all: bool,
+    check_ids: tuple[str, ...] | None,
+) -> BuiltinCheckInputs:
+    prior_prod_release, prod_history_verified_empty, prod_baseline_error = (
+        _resolve_prior_prod_baseline(
+            args,
+            contract_id=contract_id,
+            approval_repo=artifacts.approval_repo,
+            run_all=run_all,
+            check_ids=check_ids,
+        )
+    )
     prod_deployment_evidence = _build_prod_deployment_evidence(
         args=args,
         prior_prod_release=prior_prod_release,
     )
 
-    # Readiness wiring (lazy import of platform probes only if runtime.readiness is selected)
     readiness_service = None
     readiness_platform = getattr(args, "platform", None)
     readiness_runtime_target = getattr(args, "runtime", None)
-    if candidate_contract is not None and (
+    if artifacts.candidate_contract is not None and (
         run_all or (check_ids is not None and "runtime.readiness" in check_ids)
     ):
         readiness_service, readiness_platform, readiness_runtime_target = (
             _build_readiness_service(
                 args=args,
-                candidate_contract=candidate_contract,
+                candidate_contract=artifacts.candidate_contract,
             )
         )
-
-    system_column_exclusions = _build_system_column_exclusions(
-        tuple(getattr(args, "system_column", None) or ())
-    )
-    dq_config = _build_dq_config(args)
 
     control_totals_reader: ControlTotalsMetricReader | None = None
     if run_all or (check_ids is not None and "source.recon" in check_ids):
         control_totals_reader = _build_control_totals_reader(args)
 
-    inputs = BuiltinCheckInputs(
-        candidate_contract=candidate_contract,
-        candidate_contract_path=candidate_path,
-        base_contract=base_contract,
-        base_contract_path=base_path,
+    return BuiltinCheckInputs(
+        candidate_contract=artifacts.candidate_contract,
+        candidate_contract_path=artifacts.candidate_path,
+        base_contract=artifacts.base_contract,
+        base_contract_path=artifacts.base_path,
         strict_block_on_review=bool(getattr(args, "strict_block_on_review", False)),
-        main_contract=main_contract,
+        main_contract=artifacts.main_contract,
         main_revision_ref=getattr(args, "main_revision_ref", None),
         prior_prod_release=prior_prod_release,
         prod_deployment_evidence=prod_deployment_evidence,
@@ -239,37 +288,47 @@ def run_check_run(args: argparse.Namespace) -> CheckCommandResult:
         freshness_main_revision_ref=getattr(args, "freshness_main_revision_ref", None),
         freshness_prod_release_id=getattr(args, "freshness_prod_release_id", None),
         freshness_prod_revision_ref=getattr(args, "freshness_prod_revision_ref", None),
-        release_bundle=bundle,
-        approval_record=approval,
-        approval_repository=approval_repo,
+        release_bundle=artifacts.bundle,
+        approval_record=artifacts.approval,
+        approval_repository=artifacts.approval_repo,
         readiness_service=readiness_service,
         readiness_platform=readiness_platform,
         readiness_runtime_target=readiness_runtime_target,
         reconcile_server_name=getattr(args, "server", None),
         reconcile_fallback_platform=getattr(args, "platform", None),
         reconcile_fallback_runtime_target=getattr(args, "runtime", None),
-        system_column_exclusions=system_column_exclusions,
-        dq_config=dq_config,
-        control_totals_contract=control_totals_contract,
-        control_totals_contract_path=control_totals_path,
-        control_totals_snapshot=control_totals_snapshot,
-        control_totals_snapshot_path=control_totals_snapshot_path,
+        system_column_exclusions=_build_system_column_exclusions(
+            tuple(getattr(args, "system_column", None) or ())
+        ),
+        dq_config=_build_dq_config(args),
+        control_totals_contract=artifacts.control_totals_contract,
+        control_totals_contract_path=artifacts.control_totals_path,
+        control_totals_snapshot=artifacts.control_totals_snapshot,
+        control_totals_snapshot_path=artifacts.control_totals_snapshot_path,
         control_totals_reader=control_totals_reader,
         source_recon_mandatory=bool(getattr(args, "source_recon_mandatory", False)),
     )
 
+
+def _build_check_input_binding(
+    args: argparse.Namespace,
+    *,
+    contract_id: str,
+    artifacts: _LoadedCheckArtifacts,
+) -> CheckInputBinding:
     candidate_rev = getattr(args, "candidate_revision_ref", None) or (
-        bundle.release_snapshot.release_revision_ref if bundle is not None else None
+        artifacts.bundle.release_snapshot.release_revision_ref
+        if artifacts.bundle is not None
+        else None
     )
     if not candidate_rev or not str(candidate_rev).strip():
         raise ValidationError("--candidate-revision-ref is required")
 
     companion_digests = _build_companion_digests(
-        control_totals_path=control_totals_path,
-        control_totals_snapshot_path=control_totals_snapshot_path,
+        control_totals_path=artifacts.control_totals_path,
+        control_totals_snapshot_path=artifacts.control_totals_snapshot_path,
     )
-
-    binding = CheckInputBinding(
+    return CheckInputBinding(
         contract_id=contract_id,
         candidate_revision_ref=str(candidate_rev).strip(),
         base_revision_ref=getattr(args, "base_revision_ref", None)
@@ -278,6 +337,38 @@ def run_check_run(args: argparse.Namespace) -> CheckCommandResult:
         environment=getattr(args, "environment", None),
         runtime_run_id=getattr(args, "runtime_run_id", None),
         data_slice=getattr(args, "data_slice", None),
+    )
+
+
+def run_check_run(args: argparse.Namespace) -> CheckCommandResult:
+    """Execute one or more built-in independent checks through VerificationService."""
+    run_all, check_ids = _parse_requested_checks(args)
+    loader = ContractLoader(
+        runtime_context=getattr(args, "runtime_context", "auto") or "auto"
+    )
+    artifacts = _load_check_artifacts(
+        args,
+        loader=loader,
+        run_all=run_all,
+        check_ids=check_ids,
+    )
+    contract_id = _resolve_contract_id(
+        explicit=getattr(args, "contract_id", None),
+        candidate_contract=artifacts.candidate_contract,
+        bundle=artifacts.bundle,
+        control_totals_contract=artifacts.control_totals_contract,
+    )
+    inputs = _build_builtin_check_inputs(
+        args,
+        artifacts=artifacts,
+        contract_id=contract_id,
+        run_all=run_all,
+        check_ids=check_ids,
+    )
+    binding = _build_check_input_binding(
+        args,
+        contract_id=contract_id,
+        artifacts=artifacts,
     )
 
     history_store = create_operational_check_history_store(
@@ -359,7 +450,7 @@ def _build_control_totals_reader(
 ) -> ControlTotalsMetricReader | None:
     duckdb_path = getattr(args, "duckdb_path", None)
     platform = str(getattr(args, "platform", None) or "").strip().casefold()
-    warehouse_id = getattr(args, "warehouse_id", None)
+    warehouse_id = str(getattr(args, "warehouse_id", None) or "").strip()
     has_databricks_driver = platform == "databricks" and bool(warehouse_id)
 
     if duckdb_path and has_databricks_driver:

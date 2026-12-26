@@ -841,3 +841,208 @@ def test_source_recon_builtin_check_short_circuits_l2_and_blocks_mandatory_unsup
     ).batch.results[0]
     assert res_block.outcome is CheckOutcome.BLOCK
     assert res_block.failure_class is CheckFailureClass.UNSUPPORTED_MANDATORY_CHECK
+
+
+def _governed_contract_for_id(contract_id: str, *, version: str = "1.0.0") -> OpenDataContractStandard:
+    contract = _governed_contract(version=version)
+    return contract.model_copy(update={"id": contract_id}, deep=True)
+
+
+def test_builtin_checks_block_cross_contract_binding_mismatch() -> None:
+    """Every contract-bearing built-in check must fail closed on contract_id mismatch."""
+    binding = _binding()  # contract_id="orders-dp"
+    wrong_contract = _governed_contract_for_id("payments-dp")
+    right_contract = _governed_contract_for_id("orders-dp")
+
+    # 1. odcs.lint
+    lint_res = VerificationService(
+        registry=build_builtin_check_registry(
+            BuiltinCheckInputs(candidate_contract=wrong_contract)
+        )
+    ).evaluate(input_bindings=binding, check_ids=["odcs.lint"]).batch.results[0]
+    assert lint_res.outcome is CheckOutcome.BLOCK
+    assert lint_res.failure_class is CheckFailureClass.GOVERNANCE_POLICY
+    assert any(p.rule_id == "CONTRACT_BINDING_MISMATCH" for p in lint_res.feedback_summary.pointers)
+
+    # 2. governance.policy: candidate != binding, base != binding, and both wrong != binding
+    for base_c, cand_c in (
+        (right_contract, wrong_contract),
+        (wrong_contract, right_contract),
+        (wrong_contract, wrong_contract),
+    ):
+        pol_res = VerificationService(
+            registry=build_builtin_check_registry(
+                BuiltinCheckInputs(base_contract=base_c, candidate_contract=cand_c)
+            )
+        ).evaluate(input_bindings=binding, check_ids=["governance.policy"]).batch.results[0]
+        assert pol_res.outcome is CheckOutcome.BLOCK
+        assert pol_res.failure_class is CheckFailureClass.GOVERNANCE_POLICY
+        assert any(
+            p.rule_id == "CONTRACT_BINDING_MISMATCH"
+            for p in pol_res.feedback_summary.pointers
+        )
+
+    # 3. governance.dual_baseline (even when main and candidate match each other on wrong ID)
+    dual_res = VerificationService(
+        registry=build_builtin_check_registry(
+            BuiltinCheckInputs(
+                candidate_contract=wrong_contract,
+                main_contract=wrong_contract,
+                main_revision_ref="git:main-100",
+                initial_release=True,
+                prod_history_verified_empty=True,
+            )
+        )
+    ).evaluate(input_bindings=binding, check_ids=["governance.dual_baseline"]).batch.results[0]
+    assert dual_res.outcome is CheckOutcome.BLOCK
+    assert dual_res.failure_class is CheckFailureClass.GOVERNANCE_POLICY
+    assert any(p.rule_id == "CONTRACT_BINDING_MISMATCH" for p in dual_res.feedback_summary.pointers)
+
+    # 4. dq.datacontract must fail closed BEFORE invoking L2 runner
+    class _ForbiddenRunner:
+        def __init__(self, **_kwargs: Any) -> None:
+            raise AssertionError("L2 DQ runner must not run on contract_id binding mismatch")
+
+        def test(self) -> Any:
+            raise AssertionError("unreachable")
+
+    dq_res = VerificationService(
+        registry=build_builtin_check_registry(
+            BuiltinCheckInputs(
+                candidate_contract=wrong_contract,
+                dq_version_getter=lambda: "1.2.12",
+                dq_datacontract_cls=_ForbiddenRunner,
+            )
+        )
+    ).evaluate(input_bindings=binding, check_ids=["dq.datacontract"]).batch.results[0]
+    assert dq_res.outcome is CheckOutcome.BLOCK
+    assert dq_res.failure_class is CheckFailureClass.GOVERNANCE_POLICY
+    assert any(p.rule_id == "CONTRACT_BINDING_MISMATCH" for p in dq_res.feedback_summary.pointers)
+
+    # 5a. runtime.reconcile: observation result contract_id mismatch -> BLOCK (never PASS)
+    class _WrongIdReconService(_StubReconciliationService):
+        def reconcile(self, **kwargs: Any) -> RuntimeReconciliation:
+            base = super().reconcile(**kwargs)
+            wrong_result = base.result.model_copy(update={"contract_id": "payments-dp"})
+            return RuntimeReconciliation(
+                platform=base.platform,
+                runtime_target=base.runtime_target,
+                runtime_source=base.runtime_source,
+                server_name=base.server_name,
+                bindings=base.bindings,
+                result=wrong_result,
+                status=base.status,
+            )
+
+    recon_obs_res = VerificationService(
+        registry=build_builtin_check_registry(
+            BuiltinCheckInputs(
+                candidate_contract_path="contracts/payments.yaml",
+                reconciliation_service=_WrongIdReconService(  # type: ignore[arg-type]
+                    status=RuntimeDriftStatus.IN_SYNC,
+                    captured_exclusions=[],
+                ),
+            )
+        )
+    ).evaluate(input_bindings=binding, check_ids=["runtime.reconcile"]).batch.results[0]
+    assert recon_obs_res.outcome is CheckOutcome.BLOCK
+    assert recon_obs_res.failure_class is CheckFailureClass.GOVERNANCE_POLICY
+    assert any(
+        p.rule_id == "CONTRACT_BINDING_MISMATCH"
+        for p in recon_obs_res.feedback_summary.pointers
+    )
+
+    # 5b. runtime.reconcile: in-memory candidate_contract mismatch blocks before calling service
+    class _NeverCallReconService:
+        def reconcile(self, **_kwargs: Any) -> RuntimeReconciliation:
+            raise AssertionError("reconcile() must not run when candidate_contract.id mismatches")
+
+    recon_pre_res = VerificationService(
+        registry=build_builtin_check_registry(
+            BuiltinCheckInputs(
+                candidate_contract=wrong_contract,
+                candidate_contract_path="contracts/payments.yaml",
+                reconciliation_service=_NeverCallReconService(),  # type: ignore[arg-type]
+            )
+        )
+    ).evaluate(input_bindings=binding, check_ids=["runtime.reconcile"]).batch.results[0]
+    assert recon_pre_res.outcome is CheckOutcome.BLOCK
+    assert recon_pre_res.failure_class is CheckFailureClass.GOVERNANCE_POLICY
+    assert any(
+        p.rule_id == "CONTRACT_BINDING_MISMATCH"
+        for p in recon_pre_res.feedback_summary.pointers
+    )
+
+
+def test_dq_datacontract_blocks_cross_data_slice_replay() -> None:
+    """dq.datacontract must block before L2 execution when cfg.data_slice != input_bindings.data_slice."""
+    from semapact.verification import DataContractDQConfig
+
+    binding = _binding()  # data_slice="2026-12-01..2026-12-07"
+    contract = _governed_contract()
+
+    class _ForbiddenRunner:
+        def __init__(self, **_kwargs: Any) -> None:
+            raise AssertionError("L2 DQ runner must not run on data_slice mismatch")
+
+        def test(self) -> Any:
+            raise AssertionError("unreachable")
+
+    mismatch_res = VerificationService(
+        registry=build_builtin_check_registry(
+            BuiltinCheckInputs(
+                candidate_contract=contract,
+                dq_config=DataContractDQConfig(data_slice="2026-11-01..2026-11-07"),
+                dq_version_getter=lambda: "1.2.12",
+                dq_datacontract_cls=_ForbiddenRunner,
+            )
+        )
+    ).evaluate(input_bindings=binding, check_ids=["dq.datacontract"]).batch.results[0]
+    assert mismatch_res.outcome is CheckOutcome.BLOCK
+    assert mismatch_res.failure_class is CheckFailureClass.DATA_QUALITY_FAILURE
+    assert any(
+        p.rule_id == "DQ_DATA_SLICE_MISMATCH"
+        for p in mismatch_res.feedback_summary.pointers
+    )
+
+    @dataclass
+    class _PassCheck:
+        name: str = "nullValues"
+        result: str = "passed"
+        category: str = "quality"
+        type: str = "quality"
+        model: str = "orders"
+        field: str = "amount"
+        qualityId: str = "q-amount-nulls"
+
+    @dataclass
+    class _PassRun:
+        result: str = "passed"
+        checks: list[Any] = None  # type: ignore[assignment]
+        dataContractId: str = "orders-dp"
+        dataContractVersion: str = "1.0.0"
+
+        def __post_init__(self) -> None:
+            if self.checks is None:
+                self.checks = [_PassCheck()]
+
+    class _PassingRunner:
+        def __init__(self, **_kwargs: Any) -> None:
+            pass
+
+        def test(self) -> _PassRun:
+            return _PassRun()
+
+    # Matching slice or unset slice proceeds cleanly
+    for dq_slice in ("2026-12-01..2026-12-07", None):
+        ok_res = VerificationService(
+            registry=build_builtin_check_registry(
+                BuiltinCheckInputs(
+                    candidate_contract=contract,
+                    dq_config=DataContractDQConfig(data_slice=dq_slice),
+                    dq_version_getter=lambda: "1.2.12",
+                    dq_datacontract_cls=_PassingRunner,
+                )
+            )
+        ).evaluate(input_bindings=binding, check_ids=["dq.datacontract"]).batch.results[0]
+        assert ok_res.outcome is CheckOutcome.PASS

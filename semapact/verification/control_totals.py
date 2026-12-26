@@ -26,10 +26,9 @@ from pydantic import ValidationError as PydanticValidationError
 from semapact.exceptions import ValidationError
 from semapact.schema.identifiers import validate_simple_sql_identifier
 from semapact.utils.deterministic import canonical_compact_json
-from semapact.verification.models import VerificationModel
+from semapact.verification.models import _SHA256_RE, VerificationModel
 
 _EXPECTATION_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
-_SHA256_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 
 _FORBIDDEN_IDENTIFIER_KEYWORDS: frozenset[str] = frozenset(
     {

@@ -35,6 +35,7 @@ from semapact.verification import (
     compute_check_fingerprint,
     redact_payload,
     redact_text,
+    serialize_check_result,
 )
 
 
@@ -779,4 +780,79 @@ def test_direct_check_result_rejects_unredacted_sensitive_keys_or_secret_pattern
                 recorded_at=now,
                 duration_ms=1,
             )
+
+
+def test_direct_agent_feedback_summary_rejects_unredacted_secrets_and_handles_truncation_boundary() -> None:
+    now = datetime(2026, 12, 26, 2, 0, tzinfo=UTC)
+    fp = "sha256:" + "a" * 64
+
+    # Properly redacted summary and pointers are accepted directly
+    clean_fb = AgentFeedbackSummary(
+        check_id="dq.datacontract",
+        outcome=CheckOutcome.FAIL,
+        failure_class=CheckFailureClass.DATA_QUALITY_FAILURE,
+        fingerprint=fp,
+        summary="Failed with Bearer [REDACTED] at https://[REDACTED]@dbc.example.com password=[REDACTED]",
+        pointers=(
+            FeedbackPointer(
+                location="https://[REDACTED]@dbc.example.com/sql",
+                rule_id="rule-[REDACTED]",
+                hint="Auth failed for [REDACTED] token=[REDACTED]",
+            ),
+        ),
+    )
+    assert "[REDACTED]" in clean_fb.summary
+
+    # Unredacted secrets in summary must be rejected on direct construction
+    for bad_summary in (
+        "Failed with Bearer secret_jwt_token_1234",
+        "Databricks PAT dapi998877665544 leaked",
+        "Connected to https://svc:hunter2@dbc.example.com/sql",
+        "DSN password=super_secret_pw;host=db",
+    ):
+        with pytest.raises(PydanticValidationError):
+            AgentFeedbackSummary(
+                check_id="dq.datacontract",
+                outcome=CheckOutcome.FAIL,
+                failure_class=CheckFailureClass.DATA_QUALITY_FAILURE,
+                fingerprint=fp,
+                summary=bad_summary,
+            )
+
+    # Unredacted secrets in pointer location, rule_id, or hint must be rejected
+    for bad_ptr in (
+        FeedbackPointer(location="https://svc:pw@dbc.example.com/sql", hint="failed"),
+        FeedbackPointer(location="schema[orders]", rule_id="Bearer tok_raw_12345", hint="failed"),
+        FeedbackPointer(location="schema[orders]", rule_id="R1", hint="leaked dapi1122334455"),
+        FeedbackPointer(location="schema[orders]", rule_id="R1", hint="secret=my_raw_secret"),
+    ):
+        with pytest.raises(PydanticValidationError):
+            AgentFeedbackSummary(
+                check_id="dq.datacontract",
+                outcome=CheckOutcome.FAIL,
+                failure_class=CheckFailureClass.DATA_QUALITY_FAILURE,
+                fingerprint=fp,
+                summary="failed cleanly",
+                pointers=(bad_ptr,),
+            )
+
+    # Redaction + truncation boundary idempotency: secret right at max_chars boundary must not self-reject
+    for pad_len in range(MAX_POINTER_HINT_CHARS - 25, MAX_POINTER_HINT_CHARS):
+        raw_hint = ("x" * pad_len) + " token=supersecret999"
+        res = build_check_result(
+            check_id="dq.datacontract",
+            tier=CheckTier.L2_CLOUD_RUNTIME,
+            outcome=CheckOutcome.FAIL,
+            failure_class=CheckFailureClass.DATA_QUALITY_FAILURE,
+            input_bindings=_sample_binding(),
+            summary=("s" * (MAX_FEEDBACK_SUMMARY_CHARS - 12)) + " password=hunter2",
+            pointers=(FeedbackPointer(location="schema[orders]", rule_id="q1", hint=raw_hint),),
+            recorded_at=now,
+            duration_ms=5,
+        )
+        raw_json = serialize_check_result(res)
+        assert "supersecret999" not in raw_json
+        assert "hunter2" not in raw_json
+        roundtripped = CheckResult.model_validate_json(raw_json)
+        assert roundtripped == res
 

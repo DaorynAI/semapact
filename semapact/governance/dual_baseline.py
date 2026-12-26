@@ -223,6 +223,174 @@ class BaselineFreshnessResult(GovernanceModel):
     issues: tuple[DualBaselineIssue, ...] = ()
 
 
+def _evaluate_main_baseline(
+    *,
+    candidate_contract: OpenDataContractStandard,
+    contract_id: str,
+    main_contract: OpenDataContractStandard | None,
+    main_revision_ref: str | None,
+    merge_conflicts: Sequence[MergeConflict],
+    upstream_enum_evidence: Mapping[str, AbstractSet[str]] | None,
+) -> tuple[BaselineEvaluationRecord | None, list[DualBaselineIssue]]:
+    """Evaluate candidate contract against the protected main baseline."""
+    cleaned_main_ref = (main_revision_ref or "").strip()
+    if main_contract is None or not cleaned_main_ref:
+        return (
+            None,
+            [
+                DualBaselineIssue(
+                    code=DualBaselineReasonCode.MAIN_BASELINE_MISSING,
+                    message=(
+                        "Protected main baseline contract and exact main_revision_ref "
+                        "are required for dual-baseline governance."
+                    ),
+                    baseline=BaselineKind.PROTECTED_MAIN,
+                )
+            ],
+        )
+
+    if not isinstance(main_contract, OpenDataContractStandard):
+        raise TypeError(
+            "main_contract must be OpenDataContractStandard, "
+            f"got {type(main_contract).__name__}"
+        )
+
+    issues: list[DualBaselineIssue] = []
+    main_contract_id = str(main_contract.id or "").strip()
+    if main_contract_id != contract_id:
+        issues.append(
+            DualBaselineIssue(
+                code=DualBaselineReasonCode.BASELINE_CONTRACT_ID_MISMATCH,
+                message=(
+                    f"Protected main baseline contract ID '{main_contract_id}' "
+                    f"does not match candidate contract ID '{contract_id}'."
+                ),
+                baseline=BaselineKind.PROTECTED_MAIN,
+            )
+        )
+
+    main_decision = evaluate_governance_decision(
+        main_contract,
+        candidate_contract,
+        merge_conflicts=merge_conflicts,
+        upstream_enum_evidence=upstream_enum_evidence,
+    )
+    main_record = BaselineEvaluationRecord(
+        baseline_kind=BaselineKind.PROTECTED_MAIN,
+        revision_ref=cleaned_main_ref,
+        release_id=None,
+        contract_version=str(main_contract.version or "").strip() or None,
+        decision=main_decision,
+    )
+    return main_record, issues
+
+
+def _evaluate_prod_baseline(
+    *,
+    candidate_contract: OpenDataContractStandard,
+    contract_id: str,
+    prior_prod_release: PriorProdReleaseRef | None,
+    prod_deployment_evidence: ProdDeploymentEvidence | None,
+    initial_release: bool,
+    prod_history_verified_empty: bool,
+    prod_baseline_error: str | None,
+    require_prod_convergence: bool,
+    merge_conflicts: Sequence[MergeConflict],
+    upstream_enum_evidence: Mapping[str, AbstractSet[str]] | None,
+) -> tuple[BaselineEvaluationRecord | None, bool, list[DualBaselineIssue]]:
+    """Evaluate candidate contract against the authoritative prior Prod ContractRelease."""
+    issues: list[DualBaselineIssue] = []
+
+    if prod_baseline_error and prod_baseline_error.strip():
+        issues.append(
+            DualBaselineIssue(
+                code=DualBaselineReasonCode.PROD_BASELINE_LOOKUP_FAILED,
+                message=(
+                    "Failed to resolve authoritative prior Prod release baseline: "
+                    f"{prod_baseline_error.strip()}"
+                ),
+                baseline=BaselineKind.PRIOR_PROD_RELEASE,
+            )
+        )
+        return None, False, issues
+
+    if prior_prod_release is None:
+        if not initial_release:
+            issues.append(
+                DualBaselineIssue(
+                    code=DualBaselineReasonCode.PROD_BASELINE_MISSING,
+                    message=(
+                        "Authoritative prior Prod ContractRelease baseline is missing; "
+                        "cannot silently treat as an initial release."
+                    ),
+                    baseline=BaselineKind.PRIOR_PROD_RELEASE,
+                )
+            )
+            return None, False, issues
+        if not prod_history_verified_empty:
+            issues.append(
+                DualBaselineIssue(
+                    code=DualBaselineReasonCode.FIRST_RELEASE_UNCONFIRMED,
+                    message=(
+                        "Initial release requires confirmed empty Prod release history "
+                        "(prod_history_verified_empty=True)."
+                    ),
+                    baseline=BaselineKind.PRIOR_PROD_RELEASE,
+                )
+            )
+            return None, False, issues
+        return None, True, issues
+
+    if initial_release:
+        issues.append(
+            DualBaselineIssue(
+                code=DualBaselineReasonCode.INITIAL_RELEASE_CONFLICT,
+                message=(
+                    f"initial_release=True conflicts with existing prior Prod release "
+                    f"'{prior_prod_release.contract_release_id}'."
+                ),
+                baseline=BaselineKind.PRIOR_PROD_RELEASE,
+            )
+        )
+
+    if prior_prod_release.contract_id != contract_id:
+        issues.append(
+            DualBaselineIssue(
+                code=DualBaselineReasonCode.BASELINE_CONTRACT_ID_MISMATCH,
+                message=(
+                    f"Prior Prod release contract ID '{prior_prod_release.contract_id}' "
+                    f"does not match candidate contract ID '{contract_id}'."
+                ),
+                baseline=BaselineKind.PRIOR_PROD_RELEASE,
+            )
+        )
+
+    prod_contract = prior_prod_release.to_contract()
+    prod_decision = evaluate_governance_decision(
+        prod_contract,
+        candidate_contract,
+        merge_conflicts=merge_conflicts,
+        upstream_enum_evidence=upstream_enum_evidence,
+    )
+    prod_record = BaselineEvaluationRecord(
+        baseline_kind=BaselineKind.PRIOR_PROD_RELEASE,
+        revision_ref=prior_prod_release.source_revision_ref,
+        release_id=prior_prod_release.contract_release_id,
+        contract_version=prior_prod_release.contract_version,
+        decision=prod_decision,
+    )
+
+    if require_prod_convergence:
+        issues.extend(
+            _validate_prod_convergence(
+                prior_release_id=prior_prod_release.contract_release_id,
+                evidence=prod_deployment_evidence,
+            )
+        )
+
+    return prod_record, False, issues
+
+
 def evaluate_dual_baseline(
     *,
     candidate_contract: OpenDataContractStandard,
@@ -252,146 +420,30 @@ def evaluate_dual_baseline(
     if not contract_id:
         raise ValueError("candidate_contract.id must not be empty")
 
-    issues: list[DualBaselineIssue] = []
-
-    # 1. Evaluate against protected main baseline
-    main_record: BaselineEvaluationRecord | None = None
-    cleaned_main_ref = (main_revision_ref or "").strip()
-    if main_contract is None or not cleaned_main_ref:
-        issues.append(
-            DualBaselineIssue(
-                code=DualBaselineReasonCode.MAIN_BASELINE_MISSING,
-                message=(
-                    "Protected main baseline contract and exact main_revision_ref "
-                    "are required for dual-baseline governance."
-                ),
-                baseline=BaselineKind.PROTECTED_MAIN,
-            )
-        )
-    else:
-        if not isinstance(main_contract, OpenDataContractStandard):
-            raise TypeError(
-                "main_contract must be OpenDataContractStandard, "
-                f"got {type(main_contract).__name__}"
-            )
-        main_contract_id = str(main_contract.id or "").strip()
-        if main_contract_id != contract_id:
-            issues.append(
-                DualBaselineIssue(
-                    code=DualBaselineReasonCode.BASELINE_CONTRACT_ID_MISMATCH,
-                    message=(
-                        f"Protected main baseline contract ID '{main_contract_id}' "
-                        f"does not match candidate contract ID '{contract_id}'."
-                    ),
-                    baseline=BaselineKind.PROTECTED_MAIN,
-                )
-            )
-        main_decision = evaluate_governance_decision(
-            main_contract,
-            candidate_contract,
-            merge_conflicts=merge_conflicts,
-            upstream_enum_evidence=upstream_enum_evidence,
-        )
-        main_record = BaselineEvaluationRecord(
-            baseline_kind=BaselineKind.PROTECTED_MAIN,
-            revision_ref=cleaned_main_ref,
-            release_id=None,
-            contract_version=str(main_contract.version or "").strip() or None,
-            decision=main_decision,
-        )
-
-    # 2. Evaluate against authoritative prior Prod ContractRelease baseline
-    prod_record: BaselineEvaluationRecord | None = None
-    is_first_release = False
-
-    if prod_baseline_error and prod_baseline_error.strip():
-        issues.append(
-            DualBaselineIssue(
-                code=DualBaselineReasonCode.PROD_BASELINE_LOOKUP_FAILED,
-                message=(
-                    "Failed to resolve authoritative prior Prod release baseline: "
-                    f"{prod_baseline_error.strip()}"
-                ),
-                baseline=BaselineKind.PRIOR_PROD_RELEASE,
-            )
-        )
-    elif prior_prod_release is None:
-        if not initial_release:
-            issues.append(
-                DualBaselineIssue(
-                    code=DualBaselineReasonCode.PROD_BASELINE_MISSING,
-                    message=(
-                        "Authoritative prior Prod ContractRelease baseline is missing; "
-                        "cannot silently treat as an initial release."
-                    ),
-                    baseline=BaselineKind.PRIOR_PROD_RELEASE,
-                )
-            )
-        elif not prod_history_verified_empty:
-            issues.append(
-                DualBaselineIssue(
-                    code=DualBaselineReasonCode.FIRST_RELEASE_UNCONFIRMED,
-                    message=(
-                        "Initial release requires confirmed empty Prod release history "
-                        "(prod_history_verified_empty=True)."
-                    ),
-                    baseline=BaselineKind.PRIOR_PROD_RELEASE,
-                )
-            )
-        else:
-            is_first_release = True
-    else:
-        if initial_release:
-            issues.append(
-                DualBaselineIssue(
-                    code=DualBaselineReasonCode.INITIAL_RELEASE_CONFLICT,
-                    message=(
-                        f"initial_release=True conflicts with existing prior Prod release "
-                        f"'{prior_prod_release.contract_release_id}'."
-                    ),
-                    baseline=BaselineKind.PRIOR_PROD_RELEASE,
-                )
-            )
-
-        if prior_prod_release.contract_id != contract_id:
-            issues.append(
-                DualBaselineIssue(
-                    code=DualBaselineReasonCode.BASELINE_CONTRACT_ID_MISMATCH,
-                    message=(
-                        f"Prior Prod release contract ID '{prior_prod_release.contract_id}' "
-                        f"does not match candidate contract ID '{contract_id}'."
-                    ),
-                    baseline=BaselineKind.PRIOR_PROD_RELEASE,
-                )
-            )
-
-        prod_contract = prior_prod_release.to_contract()
-        prod_decision = evaluate_governance_decision(
-            prod_contract,
-            candidate_contract,
-            merge_conflicts=merge_conflicts,
-            upstream_enum_evidence=upstream_enum_evidence,
-        )
-        prod_record = BaselineEvaluationRecord(
-            baseline_kind=BaselineKind.PRIOR_PROD_RELEASE,
-            revision_ref=prior_prod_release.source_revision_ref,
-            release_id=prior_prod_release.contract_release_id,
-            contract_version=prior_prod_release.contract_version,
-            decision=prod_decision,
-        )
-
-        # Publication vs Prod deployment convergence check
-        if require_prod_convergence:
-            issues.extend(
-                _validate_prod_convergence(
-                    prior_release_id=prior_prod_release.contract_release_id,
-                    evidence=prod_deployment_evidence,
-                )
-            )
+    main_record, main_issues = _evaluate_main_baseline(
+        candidate_contract=candidate_contract,
+        contract_id=contract_id,
+        main_contract=main_contract,
+        main_revision_ref=main_revision_ref,
+        merge_conflicts=merge_conflicts,
+        upstream_enum_evidence=upstream_enum_evidence,
+    )
+    prod_record, is_first_release, prod_issues = _evaluate_prod_baseline(
+        candidate_contract=candidate_contract,
+        contract_id=contract_id,
+        prior_prod_release=prior_prod_release,
+        prod_deployment_evidence=prod_deployment_evidence,
+        initial_release=initial_release,
+        prod_history_verified_empty=prod_history_verified_empty,
+        prod_baseline_error=prod_baseline_error,
+        require_prod_convergence=require_prod_convergence,
+        merge_conflicts=merge_conflicts,
+        upstream_enum_evidence=upstream_enum_evidence,
+    )
 
     sorted_issues = tuple(
         sorted(
-            issues,
+            [*main_issues, *prod_issues],
             key=lambda item: (
                 item.code.value,
                 item.baseline.value if item.baseline is not None else "",
@@ -399,18 +451,15 @@ def evaluate_dual_baseline(
             ),
         )
     )
-
     non_weakening = bool(
         (main_record is not None and main_record.decision.policy.non_weakening_violation)
         or (prod_record is not None and prod_record.decision.policy.non_weakening_violation)
     )
-
     overall_decision = _aggregate_decision(
         main_record=main_record,
         prod_record=prod_record,
         issues=sorted_issues,
     )
-
     assessment_id = deterministic_uuid5(
         SEMAPACT_DUAL_BASELINE_NAMESPACE,
         {

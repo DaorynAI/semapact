@@ -188,3 +188,179 @@ def test_governance_gate_to_process_outcome_matrix(
 
     assert outcome == expected_outcome
     assert int(exit_code) == expected_exit_code
+
+
+def test_outcome_from_check_batch_exhaustive_failure_class_matrix() -> None:
+    """Lock down explicit outcome & exit code mapping for every CheckFailureClass."""
+    from datetime import UTC, datetime
+
+    from semapact.interfaces.outcomes import outcome_from_check_batch
+    from semapact.verification import (
+        CheckExecutionBatch,
+        CheckFailureClass,
+        CheckInputBinding,
+        CheckOutcome,
+        CheckTier,
+        build_check_result,
+    )
+
+    now = datetime(2026, 12, 26, 2, 0, tzinfo=UTC)
+    binding = CheckInputBinding(
+        contract_id="orders-dp",
+        candidate_revision_ref="git:cand-1",
+    )
+
+    def _batch(
+        overall: CheckOutcome,
+        *items: tuple[CheckOutcome, CheckFailureClass],
+    ) -> CheckExecutionBatch:
+        results = tuple(
+            build_check_result(
+                check_id=f"check.{idx}",
+                tier=CheckTier.L0_STATIC,
+                outcome=out,
+                failure_class=fc,
+                input_bindings=binding,
+                summary=f"{out.value}:{fc.value}",
+                recorded_at=now,
+                duration_ms=1,
+            )
+            for idx, (out, fc) in enumerate(items)
+        )
+        return CheckExecutionBatch(
+            evaluation_id="eval-matrix",
+            input_bindings=binding,
+            results=results,
+            overall_outcome=overall,
+            recorded_at=now,
+        )
+
+    # PASS and SKIPPED / INDETERMINATE
+    assert outcome_from_check_batch(
+        _batch(CheckOutcome.PASS, (CheckOutcome.PASS, CheckFailureClass.NONE))
+    ) is ProcessOutcome.SUCCESS
+    assert outcome_from_check_batch(
+        _batch(CheckOutcome.SKIPPED, (CheckOutcome.SKIPPED, CheckFailureClass.SHORT_CIRCUITED))
+    ) is ProcessOutcome.RUNTIME_INDETERMINATE
+
+    concrete_classes = [
+        fc
+        for fc in CheckFailureClass
+        if fc not in {CheckFailureClass.NONE, CheckFailureClass.SHORT_CIRCUITED}
+    ]
+    assert set(concrete_classes) | {
+        CheckFailureClass.NONE,
+        CheckFailureClass.SHORT_CIRCUITED,
+    } == set(CheckFailureClass)
+
+    expected_block: dict[CheckFailureClass, tuple[ProcessOutcome, CliExitCode]] = {
+        CheckFailureClass.GOVERNANCE_POLICY: (
+            ProcessOutcome.GOVERNANCE_BLOCKED,
+            CliExitCode.GOVERNANCE_BLOCKED,
+        ),
+        CheckFailureClass.NON_WEAKENING_VIOLATION: (
+            ProcessOutcome.GOVERNANCE_BLOCKED,
+            CliExitCode.GOVERNANCE_BLOCKED,
+        ),
+        CheckFailureClass.UNSUPPORTED_MANDATORY_CHECK: (
+            ProcessOutcome.GOVERNANCE_BLOCKED,
+            CliExitCode.GOVERNANCE_BLOCKED,
+        ),
+        CheckFailureClass.CONTROL_TOTALS_MISMATCH: (
+            ProcessOutcome.GOVERNANCE_BLOCKED,
+            CliExitCode.GOVERNANCE_BLOCKED,
+        ),
+        CheckFailureClass.DATA_QUALITY_FAILURE: (
+            ProcessOutcome.GOVERNANCE_BLOCKED,
+            CliExitCode.GOVERNANCE_BLOCKED,
+        ),
+        CheckFailureClass.RUNTIME_SCHEMA_DRIFT: (
+            ProcessOutcome.GOVERNANCE_BLOCKED,
+            CliExitCode.GOVERNANCE_BLOCKED,
+        ),
+        CheckFailureClass.SCHEMA_SYNTAX: (
+            ProcessOutcome.VALIDATION_FAILED,
+            CliExitCode.VALIDATION_FAILED,
+        ),
+        CheckFailureClass.ENVIRONMENT_PRECONDITION: (
+            ProcessOutcome.VALIDATION_FAILED,
+            CliExitCode.VALIDATION_FAILED,
+        ),
+        CheckFailureClass.EXECUTION_ERROR: (
+            ProcessOutcome.RUNTIME_ERROR,
+            CliExitCode.RUNTIME_ERROR,
+        ),
+    }
+    assert set(expected_block.keys()) == set(concrete_classes)
+    for fc, (exp_out, exp_code) in expected_block.items():
+        actual = outcome_from_check_batch(_batch(CheckOutcome.BLOCK, (CheckOutcome.BLOCK, fc)))
+        assert actual is exp_out, f"BLOCK/{fc.value} mapped to {actual}, expected {exp_out}"
+        assert exit_code_from_outcome(actual) is exp_code
+
+    expected_fail: dict[CheckFailureClass, tuple[ProcessOutcome, CliExitCode]] = {
+        CheckFailureClass.RUNTIME_SCHEMA_DRIFT: (
+            ProcessOutcome.RUNTIME_DRIFT,
+            CliExitCode.RUNTIME_DRIFT,
+        ),
+        CheckFailureClass.SCHEMA_SYNTAX: (
+            ProcessOutcome.VALIDATION_FAILED,
+            CliExitCode.VALIDATION_FAILED,
+        ),
+        CheckFailureClass.GOVERNANCE_POLICY: (
+            ProcessOutcome.VALIDATION_FAILED,
+            CliExitCode.VALIDATION_FAILED,
+        ),
+        CheckFailureClass.NON_WEAKENING_VIOLATION: (
+            ProcessOutcome.VALIDATION_FAILED,
+            CliExitCode.VALIDATION_FAILED,
+        ),
+        CheckFailureClass.DATA_QUALITY_FAILURE: (
+            ProcessOutcome.VALIDATION_FAILED,
+            CliExitCode.VALIDATION_FAILED,
+        ),
+        CheckFailureClass.CONTROL_TOTALS_MISMATCH: (
+            ProcessOutcome.VALIDATION_FAILED,
+            CliExitCode.VALIDATION_FAILED,
+        ),
+        CheckFailureClass.ENVIRONMENT_PRECONDITION: (
+            ProcessOutcome.VALIDATION_FAILED,
+            CliExitCode.VALIDATION_FAILED,
+        ),
+        CheckFailureClass.UNSUPPORTED_MANDATORY_CHECK: (
+            ProcessOutcome.VALIDATION_FAILED,
+            CliExitCode.VALIDATION_FAILED,
+        ),
+        CheckFailureClass.EXECUTION_ERROR: (
+            ProcessOutcome.RUNTIME_ERROR,
+            CliExitCode.RUNTIME_ERROR,
+        ),
+    }
+    assert set(expected_fail.keys()) == set(concrete_classes)
+    for fc, (exp_out, exp_code) in expected_fail.items():
+        actual = outcome_from_check_batch(_batch(CheckOutcome.FAIL, (CheckOutcome.FAIL, fc)))
+        assert actual is exp_out, f"FAIL/{fc.value} mapped to {actual}, expected {exp_out}"
+        assert exit_code_from_outcome(actual) is exp_code
+
+    # INDETERMINATE across every concrete class -> RUNTIME_INDETERMINATE (7)
+    for fc in concrete_classes:
+        actual = outcome_from_check_batch(
+            _batch(CheckOutcome.INDETERMINATE, (CheckOutcome.INDETERMINATE, fc))
+        )
+        assert actual is ProcessOutcome.RUNTIME_INDETERMINATE
+        assert exit_code_from_outcome(actual) is CliExitCode.RUNTIME_INDETERMINATE
+
+    # Multi-result precedence checks
+    assert outcome_from_check_batch(
+        _batch(
+            CheckOutcome.BLOCK,
+            (CheckOutcome.BLOCK, CheckFailureClass.SCHEMA_SYNTAX),
+            (CheckOutcome.BLOCK, CheckFailureClass.UNSUPPORTED_MANDATORY_CHECK),
+        )
+    ) is ProcessOutcome.GOVERNANCE_BLOCKED
+    assert outcome_from_check_batch(
+        _batch(
+            CheckOutcome.FAIL,
+            (CheckOutcome.FAIL, CheckFailureClass.DATA_QUALITY_FAILURE),
+            (CheckOutcome.FAIL, CheckFailureClass.RUNTIME_SCHEMA_DRIFT),
+        )
+    ) is ProcessOutcome.RUNTIME_DRIFT

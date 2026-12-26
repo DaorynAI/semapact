@@ -554,3 +554,96 @@ def test_dq_quality_ids_validates_signature_and_fails_closed_on_missing_requeste
     assert missing_res.failure_class is CheckFailureClass.DATA_QUALITY_FAILURE
     assert "REQUESTED_QUALITY_ID_NOT_FOUND" in missing_res.reason_codes
     assert any(p.rule_id == "q-does-not-exist" for p in missing_res.pointers)
+
+
+def test_dq_run_identity_mismatch_fails_closed() -> None:
+    """Upstream Run returning mismatched dataContractId, dataContractVersion, or server must fail closed."""
+    contract = _contract_with_quality()  # id="orders-dp", version="1.0.0"
+
+    @dataclass
+    class _IdentityRun(_FakeRun):
+        dataContractId: str | None = None
+        dataContractVersion: str | None = None
+        server: str | None = None
+
+    def _passing_checks() -> list[_FakeCheck]:
+        return [
+            _FakeCheck(name="rowcount", result="passed", qualityId="q-orders-rowcount"),
+            _FakeCheck(
+                name="nullValues",
+                result="passed",
+                field="amount",
+                qualityId="q-amount-nonneg",
+            ),
+        ]
+
+    # 1. Exact matching identity -> PASS
+    class _MatchingIdentityDQ:
+        def __init__(self, **_kwargs: Any) -> None:
+            pass
+
+        def test(self) -> _IdentityRun:
+            return _IdentityRun(
+                result="passed",
+                checks=_passing_checks(),
+                dataContractId="orders-dp",
+                dataContractVersion="1.0.0",
+                server="production",
+            )
+
+    matched = execute_datacontract_dq_check(
+        contract,
+        config=DataContractDQConfig(server="production"),
+        version_getter=lambda: "1.2.12",
+        datacontract_cls=_MatchingIdentityDQ,
+    )
+    assert matched.outcome is CheckOutcome.PASS
+    assert matched.evidence["run_contract_id"] == "orders-dp"
+    assert matched.evidence["run_contract_version"] == "1.0.0"
+    assert matched.evidence["run_server"] == "production"
+
+    # 2. When cfg.server is None, non-empty run.server is accepted (default server)
+    default_srv = execute_datacontract_dq_check(
+        contract,
+        config=DataContractDQConfig(server=None),
+        version_getter=lambda: "1.2.12",
+        datacontract_cls=_MatchingIdentityDQ,
+    )
+    assert default_srv.outcome is CheckOutcome.PASS
+
+    # 3. Any non-empty identity mismatch -> fail-closed BLOCK with DATACONTRACT_RUN_IDENTITY_MISMATCH
+    for run_id_val, run_ver_val, run_srv_val, expected_loc in (
+        ("payments-dp", "1.0.0", "production", "run.dataContractId"),
+        ("orders-dp", "9.9.9", "production", "run.dataContractVersion"),
+        ("orders-dp", "1.0.0", "staging", "run.server"),
+    ):
+        class _TamperedIdentityDQ:
+            _cid = run_id_val
+            _ver = run_ver_val
+            _srv = run_srv_val
+
+            def __init__(self, **_kwargs: Any) -> None:
+                pass
+
+            def test(self) -> _IdentityRun:
+                return _IdentityRun(
+                    result="passed",
+                    checks=_passing_checks(),
+                    dataContractId=self._cid,
+                    dataContractVersion=self._ver,
+                    server=self._srv,
+                )
+
+        res = execute_datacontract_dq_check(
+            contract,
+            config=DataContractDQConfig(server="production"),
+            version_getter=lambda: "1.2.12",
+            datacontract_cls=_TamperedIdentityDQ,
+        )
+        assert res.outcome is CheckOutcome.BLOCK
+        assert res.failure_class is CheckFailureClass.DATA_QUALITY_FAILURE
+        assert "DATACONTRACT_RUN_IDENTITY_MISMATCH" in res.reason_codes
+        assert any(
+            p.location == expected_loc and p.rule_id == "DATACONTRACT_RUN_IDENTITY_MISMATCH"
+            for p in res.pointers
+        )

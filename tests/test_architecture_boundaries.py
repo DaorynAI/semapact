@@ -342,4 +342,35 @@ def test_contract_status_is_always_governed_and_never_ignored() -> None:
     assert "status" not in ODCS_ROOT_IGNORED_FIELDS
 
 
+def test_single_authority_for_verification_regex_constants() -> None:
+    """_CHECK_ID_RE and _SHA256_RE must be defined once in semapact/verification/models.py."""
+    definitions: dict[str, list[str]] = {"_CHECK_ID_RE": [], "_SHA256_RE": []}
+    verification_dir = SEMAPACT_ROOT / "verification"
+    for py_file in sorted(verification_dir.glob("*.py")):
+        rel = py_file.relative_to(REPO_ROOT).as_posix()
+        tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+        for node in tree.body:
+            if isinstance(node, ast.Assign):
+                for target in node.targets:
+                    if isinstance(target, ast.Name) and target.id in definitions:
+                        definitions[target.id].append(f"{rel}:{node.lineno}")
+            elif (
+                isinstance(node, ast.AnnAssign)
+                and isinstance(node.target, ast.Name)
+                and node.target.id in definitions
+            ):
+                definitions[node.target.id].append(f"{rel}:{node.lineno}")
+
+    assert definitions["_CHECK_ID_RE"] == [
+        loc for loc in definitions["_CHECK_ID_RE"] if loc.startswith("semapact/verification/models.py:")
+    ] and len(definitions["_CHECK_ID_RE"]) == 1, (
+        f"_CHECK_ID_RE must have a single definition in semapact/verification/models.py: {definitions['_CHECK_ID_RE']}"
+    )
+    assert definitions["_SHA256_RE"] == [
+        loc for loc in definitions["_SHA256_RE"] if loc.startswith("semapact/verification/models.py:")
+    ] and len(definitions["_SHA256_RE"]) == 1, (
+        f"_SHA256_RE must have a single definition in semapact/verification/models.py: {definitions['_SHA256_RE']}"
+    )
+
+
 

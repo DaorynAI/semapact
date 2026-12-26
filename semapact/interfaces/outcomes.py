@@ -100,17 +100,30 @@ def outcome_from_check_batch(batch: CheckExecutionBatch) -> ProcessOutcome:
             for r in batch.results
             if r.outcome is CheckOutcome.BLOCK
         }
-        if blocking_classes & {
+        governance_block_classes = {
             CheckFailureClass.GOVERNANCE_POLICY,
             CheckFailureClass.NON_WEAKENING_VIOLATION,
-        }:
-            return ProcessOutcome.GOVERNANCE_BLOCKED
-        if blocking_classes & {
+            CheckFailureClass.UNSUPPORTED_MANDATORY_CHECK,
+            CheckFailureClass.CONTROL_TOTALS_MISMATCH,
+            CheckFailureClass.DATA_QUALITY_FAILURE,
+            CheckFailureClass.RUNTIME_SCHEMA_DRIFT,
+        }
+        validation_block_classes = {
             CheckFailureClass.SCHEMA_SYNTAX,
             CheckFailureClass.ENVIRONMENT_PRECONDITION,
-        }:
+        }
+        runtime_error_block_classes = {
+            CheckFailureClass.EXECUTION_ERROR,
+        }
+        if blocking_classes & governance_block_classes:
+            return ProcessOutcome.GOVERNANCE_BLOCKED
+        if blocking_classes & validation_block_classes:
             return ProcessOutcome.VALIDATION_FAILED
-        return ProcessOutcome.GOVERNANCE_BLOCKED
+        if blocking_classes & runtime_error_block_classes:
+            return ProcessOutcome.RUNTIME_ERROR
+        raise ValueError(
+            f"Unsupported BLOCK failure classes in CheckExecutionBatch: {sorted(c.value for c in blocking_classes)!r}"
+        )
 
     if overall is CheckOutcome.FAIL:
         fail_classes = {
@@ -118,9 +131,30 @@ def outcome_from_check_batch(batch: CheckExecutionBatch) -> ProcessOutcome:
             for r in batch.results
             if r.outcome is CheckOutcome.FAIL
         }
-        if CheckFailureClass.RUNTIME_SCHEMA_DRIFT in fail_classes:
+        runtime_drift_fail_classes = {
+            CheckFailureClass.RUNTIME_SCHEMA_DRIFT,
+        }
+        validation_fail_classes = {
+            CheckFailureClass.SCHEMA_SYNTAX,
+            CheckFailureClass.GOVERNANCE_POLICY,
+            CheckFailureClass.NON_WEAKENING_VIOLATION,
+            CheckFailureClass.DATA_QUALITY_FAILURE,
+            CheckFailureClass.CONTROL_TOTALS_MISMATCH,
+            CheckFailureClass.ENVIRONMENT_PRECONDITION,
+            CheckFailureClass.UNSUPPORTED_MANDATORY_CHECK,
+        }
+        runtime_error_fail_classes = {
+            CheckFailureClass.EXECUTION_ERROR,
+        }
+        if fail_classes & runtime_drift_fail_classes:
             return ProcessOutcome.RUNTIME_DRIFT
-        return ProcessOutcome.VALIDATION_FAILED
+        if fail_classes & validation_fail_classes:
+            return ProcessOutcome.VALIDATION_FAILED
+        if fail_classes & runtime_error_fail_classes:
+            return ProcessOutcome.RUNTIME_ERROR
+        raise ValueError(
+            f"Unsupported FAIL failure classes in CheckExecutionBatch: {sorted(c.value for c in fail_classes)!r}"
+        )
 
     if overall in {CheckOutcome.INDETERMINATE, CheckOutcome.SKIPPED}:
         return ProcessOutcome.RUNTIME_INDETERMINATE

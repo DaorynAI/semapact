@@ -364,40 +364,21 @@ def _format_check_location(check: Any, fallback_idx: int) -> str:
     return f"{base}.quality[{fallback_idx}]"
 
 
-def execute_datacontract_dq_check(
+def _clean_optional_str(value: Any) -> str | None:
+    if value is None:
+        return None
+    cleaned = str(value).strip()
+    return cleaned or None
+
+
+def _resolve_declared_rules_or_fail(
     contract: OpenDataContractStandard,
     *,
-    config: DataContractDQConfig | None = None,
-    version_getter: Callable[[], str] | None = None,
-    datacontract_cls: type[Any] | None = None,
-) -> RawCheckOutcome:
-    """Execute delegated quality checks via datacontract-cli>=1.2.0 with fail-closed alignment."""
-    cfg = config or DataContractDQConfig()
-    filters_dict = dict(cfg.filters) if cfg.filters else None
-
-    requested_quality_ids = sorted(
-        {qid.strip() for qid in cfg.quality_ids if qid and qid.strip()}
-    )
-
-    compat = verify_datacontract_cli_compatibility(
-        version_getter=version_getter,
-        datacontract_cls=datacontract_cls,
-        require_filters=filters_dict is not None,
-        require_filter_expr=bool(cfg.filter_expr),
-        require_quality_ids=bool(requested_quality_ids),
-    )
-    if not compat.compatible:
-        return RawCheckOutcome(
-            outcome=CheckOutcome.INDETERMINATE,
-            failure_class=CheckFailureClass.ENVIRONMENT_PRECONDITION,
-            summary=compat.reason or "Incompatible datacontract-cli environment.",
-            reason_codes=(compat.reason_code or "DATACONTRACT_CLI_VERSION_UNSUPPORTED",),
-            evidence={
-                "datacontract_cli_version": compat.version,
-                "min_supported_version": ".".join(str(x) for x in MIN_DATACONTRACT_CLI_VERSION),
-            },
-        )
-
+    cfg: DataContractDQConfig,
+    requested_quality_ids: list[str],
+    compat_version: str | None,
+) -> tuple[DeclaredQualityRule, ...] | RawCheckOutcome:
+    """Extract executable ODCS quality rules and fail closed on missing IDs or empty scope."""
     declared_rules = extract_declared_executable_quality_rules(
         contract,
         schema_name=cfg.schema_name,
@@ -428,7 +409,7 @@ def execute_datacontract_dq_check(
                 ),
                 reason_codes=("REQUESTED_QUALITY_ID_NOT_FOUND",),
                 evidence={
-                    "datacontract_cli_version": compat.version,
+                    "datacontract_cli_version": compat_version,
                     "requested_quality_ids": requested_quality_ids,
                     "missing_quality_ids": missing_requested,
                     "schema_name": cfg.schema_name,
@@ -445,17 +426,26 @@ def execute_datacontract_dq_check(
             ),
             reason_codes=("NO_DECLARED_EXECUTABLE_QUALITY_RULES",),
             evidence={
-                "datacontract_cli_version": compat.version,
+                "datacontract_cli_version": compat_version,
                 "declared_rule_count": 0,
                 "executed_check_count": 0,
                 "schema_name": cfg.schema_name,
                 "data_slice": cfg.data_slice,
             },
         )
+    return declared_rules
 
-    dc_cls = datacontract_cls or _default_datacontract_cls()
+
+def _build_init_kwargs(
+    contract: OpenDataContractStandard,
+    cfg: DataContractDQConfig,
+    *,
+    filters_dict: dict[str, str] | None,
+    requested_quality_ids: list[str],
+) -> dict[str, Any]:
+    """Construct DataContract.__init__ kwargs enforcing non-negotiable SemaPact invariants."""
     init_kwargs: dict[str, Any] = dict(cfg.extra_init_kwargs)
-    # Enforce non-negotiable SemaPact delegation invariants (caller extra_init_kwargs cannot weaken them).
+    # Caller extra_init_kwargs must never weaken quality-only or sample-free execution.
     init_kwargs["data_contract"] = contract.model_copy(deep=True)
     init_kwargs["check_categories"] = {"quality"}
     init_kwargs["include_failed_samples"] = False
@@ -469,35 +459,17 @@ def execute_datacontract_dq_check(
         init_kwargs["filter"] = cfg.filter_expr
     if requested_quality_ids:
         init_kwargs["quality_ids"] = set(requested_quality_ids)
+    return init_kwargs
 
-    stdout_buf = io.StringIO()
-    stderr_buf = io.StringIO()
-    try:
-        with contextlib.redirect_stdout(stdout_buf), contextlib.redirect_stderr(stderr_buf):
-            runner = dc_cls(**init_kwargs)
-            run = runner.test()
-    except Exception as exc:
-        return RawCheckOutcome(
-            outcome=CheckOutcome.INDETERMINATE,
-            failure_class=CheckFailureClass.EXECUTION_ERROR,
-            summary=f"Delegated datacontract-cli execution raised {type(exc).__name__}: {redact_text(str(exc))}",
-            reason_codes=("DATACONTRACT_CLI_EXECUTION_ERROR",),
-            evidence={
-                "datacontract_cli_version": compat.version,
-                "error_type": type(exc).__name__,
-                "error_message": redact_text(str(exc)),
-                "captured_stdout": redact_text(stdout_buf.getvalue(), max_chars=512),
-                "captured_stderr": redact_text(stderr_buf.getvalue(), max_chars=512),
-                "data_slice": cfg.data_slice,
-            },
-        )
 
-    raw_stdout = stdout_buf.getvalue()
-    raw_stderr = stderr_buf.getvalue()
-    redacted_stdout = redact_text(raw_stdout, max_chars=512)
-    redacted_stderr = redact_text(raw_stderr, max_chars=512)
-
-    # Validate Run contract shape strictly (fail closed on malformed output)
+def _validate_run_contract_shape(
+    run: Any,
+    *,
+    compat_version: str | None,
+    redacted_stdout: str,
+    redacted_stderr: str,
+) -> tuple[str, list[tuple[int, Any, str]], list[FeedbackPointer]] | RawCheckOutcome:
+    """Validate upstream Run shape strictly and partition executed checks."""
     if run is None or not hasattr(run, "result") or not hasattr(run, "checks"):
         return RawCheckOutcome(
             outcome=CheckOutcome.INDETERMINATE,
@@ -505,7 +477,7 @@ def execute_datacontract_dq_check(
             summary="Delegated datacontract-cli returned malformed Run output (missing result or checks).",
             reason_codes=("DATACONTRACT_CLI_MALFORMED_OUTPUT",),
             evidence={
-                "datacontract_cli_version": compat.version,
+                "datacontract_cli_version": compat_version,
                 "output_type": type(run).__name__,
                 "captured_stdout": redacted_stdout,
                 "captured_stderr": redacted_stderr,
@@ -521,7 +493,7 @@ def execute_datacontract_dq_check(
             summary="Delegated datacontract-cli returned invalid Run.result or non-list Run.checks.",
             reason_codes=("DATACONTRACT_CLI_MALFORMED_OUTPUT",),
             evidence={
-                "datacontract_cli_version": compat.version,
+                "datacontract_cli_version": compat_version,
                 "raw_run_result": redact_text(str(getattr(run, "result", None))),
                 "checks_type": type(raw_checks).__name__,
                 "captured_stdout": redacted_stdout,
@@ -539,7 +511,7 @@ def execute_datacontract_dq_check(
                 summary=f"Malformed check entry at index {idx} in datacontract-cli Run.checks.",
                 reason_codes=("DATACONTRACT_CLI_MALFORMED_OUTPUT",),
                 evidence={
-                    "datacontract_cli_version": compat.version,
+                    "datacontract_cli_version": compat_version,
                     "invalid_check_index": idx,
                     "captured_stdout": redacted_stdout,
                     "captured_stderr": redacted_stderr,
@@ -553,7 +525,7 @@ def execute_datacontract_dq_check(
                 summary=f"Unsupported check result value at index {idx} in datacontract-cli output.",
                 reason_codes=("DATACONTRACT_CLI_MALFORMED_OUTPUT",),
                 evidence={
-                    "datacontract_cli_version": compat.version,
+                    "datacontract_cli_version": compat_version,
                     "invalid_check_index": idx,
                     "captured_stdout": redacted_stdout,
                     "captured_stderr": redacted_stderr,
@@ -563,60 +535,112 @@ def execute_datacontract_dq_check(
             quality_checks.append((idx, check, check_res))
         elif check_res in {"error", "failed"}:
             reason_msg = redact_text(
-                str(getattr(check, "reason", None) or getattr(check, "name", None) or "Execution error"),
+                str(
+                    getattr(check, "reason", None)
+                    or getattr(check, "name", None)
+                    or "Execution error"
+                ),
                 max_chars=160,
             )
             general_errors.append(
                 FeedbackPointer(
                     location=_format_check_location(check, idx),
-                    rule_id=str(getattr(check, "qualityId", "") or getattr(check, "type", "") or "").strip() or None,
+                    rule_id=(
+                        str(
+                            getattr(check, "qualityId", "")
+                            or getattr(check, "type", "")
+                            or ""
+                        ).strip()
+                        or None
+                    ),
                     hint=reason_msg or "Runner error",
                 )
             )
 
-    base_evidence: dict[str, Any] = {
-        "datacontract_cli_version": compat.version,
-        "datacontract_run_id": getattr(run, "runId", None),
-        "server": cfg.server,
-        "schema_name": cfg.schema_name,
-        "filters": filters_dict,
-        "filter_expr": cfg.filter_expr,
-        "data_slice": cfg.data_slice,
-        "declared_rule_count": len(declared_rules),
-        "declared_quality_ids": sorted(
-            {rule.quality_id for rule in declared_rules if rule.quality_id is not None}
-        ),
-        "executed_check_count": len(quality_checks),
-        "executed_quality_ids": sorted(
-            {
-                str(getattr(chk, "qualityId", "") or "").strip()
-                for _, chk, _ in quality_checks
-                if str(getattr(chk, "qualityId", "") or "").strip()
-            }
-        ),
-        "run_result": run_result,
-        "include_failed_samples": False,
-        "captured_stdout_chars": len(raw_stdout),
-        "captured_stderr_chars": len(raw_stderr),
-    }
-    failure_evidence: dict[str, Any] = {
-        **base_evidence,
-        "captured_stdout": redacted_stdout,
-        "captured_stderr": redacted_stderr,
-    }
+    return run_result, quality_checks, general_errors
 
-    if general_errors:
-        return RawCheckOutcome(
-            outcome=CheckOutcome.INDETERMINATE,
-            failure_class=CheckFailureClass.DATA_QUALITY_FAILURE,
-            summary=f"Delegated datacontract-cli encountered {len(general_errors)} execution error(s).",
-            pointers=tuple(general_errors),
-            reason_codes=("DATACONTRACT_CLI_EXECUTION_ERROR",),
-            evidence=failure_evidence,
+
+def _verify_run_identity(
+    run: Any,
+    *,
+    contract: OpenDataContractStandard,
+    cfg: DataContractDQConfig,
+    failure_evidence: dict[str, Any],
+) -> RawCheckOutcome | None:
+    """Fail closed when non-empty upstream Run identity metadata disagrees with requested contract/server."""
+    run_contract_id = _clean_optional_str(getattr(run, "dataContractId", None))
+    run_contract_version = _clean_optional_str(getattr(run, "dataContractVersion", None))
+    run_server = _clean_optional_str(getattr(run, "server", None))
+
+    expected_contract_id = _clean_optional_str(contract.id)
+    expected_contract_version = _clean_optional_str(contract.version)
+    expected_server = _clean_optional_str(cfg.server)
+
+    mismatch_pointers: list[FeedbackPointer] = []
+    if run_contract_id is not None and run_contract_id != expected_contract_id:
+        mismatch_pointers.append(
+            FeedbackPointer(
+                location="run.dataContractId",
+                rule_id="DATACONTRACT_RUN_IDENTITY_MISMATCH",
+                hint=(
+                    f"Upstream Run dataContractId '{run_contract_id}' does not match "
+                    f"contract.id '{expected_contract_id or ''}'."
+                ),
+            )
+        )
+    if (
+        run_contract_version is not None
+        and run_contract_version != expected_contract_version
+    ):
+        mismatch_pointers.append(
+            FeedbackPointer(
+                location="run.dataContractVersion",
+                rule_id="DATACONTRACT_RUN_IDENTITY_MISMATCH",
+                hint=(
+                    f"Upstream Run dataContractVersion '{run_contract_version}' does not match "
+                    f"contract.version '{expected_contract_version or ''}'."
+                ),
+            )
+        )
+    if (
+        run_server is not None
+        and expected_server is not None
+        and run_server != expected_server
+    ):
+        mismatch_pointers.append(
+            FeedbackPointer(
+                location="run.server",
+                rule_id="DATACONTRACT_RUN_IDENTITY_MISMATCH",
+                hint=(
+                    f"Upstream Run server '{run_server}' does not match "
+                    f"configured server '{expected_server}'."
+                ),
+            )
         )
 
-    # Check declared vs executed alignment BEFORE accepting PASS
-    executed_ids = set(base_evidence["executed_quality_ids"])
+    if not mismatch_pointers:
+        return None
+    return RawCheckOutcome(
+        outcome=CheckOutcome.BLOCK,
+        failure_class=CheckFailureClass.DATA_QUALITY_FAILURE,
+        summary=(
+            "Delegated datacontract-cli Run identity metadata does not match "
+            "the requested contract/server."
+        ),
+        pointers=tuple(mismatch_pointers),
+        reason_codes=("DATACONTRACT_RUN_IDENTITY_MISMATCH",),
+        evidence=failure_evidence,
+    )
+
+
+def _verify_declared_vs_executed_alignment(
+    declared_rules: tuple[DeclaredQualityRule, ...],
+    quality_checks: list[tuple[int, Any, str]],
+    executed_ids: set[str],
+    *,
+    failure_evidence: dict[str, Any],
+) -> RawCheckOutcome | None:
+    """Fail closed when any declared executable quality rule was silently skipped."""
     missing_id_pointers: list[FeedbackPointer] = []
     for rule in declared_rules:
         if rule.quality_id is not None and rule.quality_id not in executed_ids:
@@ -628,35 +652,47 @@ def execute_datacontract_dq_check(
                 )
             )
 
-    if len(quality_checks) < len(declared_rules) or missing_id_pointers:
-        if not missing_id_pointers:
-            missing_id_pointers.append(
-                FeedbackPointer(
-                    location="contract.quality",
-                    rule_id=None,
-                    hint=(
-                        f"Declared {len(declared_rules)} executable quality rule(s) "
-                        f"but datacontract-cli executed only {len(quality_checks)}."
-                    ),
-                )
-            )
-        return RawCheckOutcome(
-            outcome=CheckOutcome.INDETERMINATE,
-            failure_class=CheckFailureClass.DATA_QUALITY_FAILURE,
-            summary=(
-                f"Declared vs executed DQ rule mismatch: declared {len(declared_rules)} "
-                f"executable rule(s), executed {len(quality_checks)}."
-            ),
-            pointers=tuple(missing_id_pointers),
-            reason_codes=("DQ_DECLARED_EXECUTED_MISMATCH",),
-            evidence=failure_evidence,
-        )
+    if len(quality_checks) >= len(declared_rules) and not missing_id_pointers:
+        return None
 
-    # Evaluate executed quality check results (fail closed on error, unknown, info, or any non-pass/warning)
+    if not missing_id_pointers:
+        missing_id_pointers.append(
+            FeedbackPointer(
+                location="contract.quality",
+                rule_id=None,
+                hint=(
+                    f"Declared {len(declared_rules)} executable quality rule(s) "
+                    f"but datacontract-cli executed only {len(quality_checks)}."
+                ),
+            )
+        )
+    return RawCheckOutcome(
+        outcome=CheckOutcome.INDETERMINATE,
+        failure_class=CheckFailureClass.DATA_QUALITY_FAILURE,
+        summary=(
+            f"Declared vs executed DQ rule mismatch: declared {len(declared_rules)} "
+            f"executable rule(s), executed {len(quality_checks)}."
+        ),
+        pointers=tuple(missing_id_pointers),
+        reason_codes=("DQ_DECLARED_EXECUTED_MISMATCH",),
+        evidence=failure_evidence,
+    )
+
+
+def _classify_quality_checks(
+    quality_checks: list[tuple[int, Any, str]],
+    *,
+    run_result: str,
+    compat_version: str | None,
+    base_evidence: dict[str, Any],
+    failure_evidence: dict[str, Any],
+) -> RawCheckOutcome:
+    """Classify executed quality check statuses (fail closed on error/unknown/info)."""
     failed_pointers: list[FeedbackPointer] = []
     indeterminate_pointers: list[FeedbackPointer] = []
     has_error_check = False
     warning_pointers: list[FeedbackPointer] = []
+
     for idx, check, check_res in quality_checks:
         if check_res == "passed":
             continue
@@ -670,12 +706,23 @@ def execute_datacontract_dq_check(
             )
         )
         reason_msg = redact_text(
-            str(getattr(check, "reason", None) or getattr(check, "name", None) or default_msg),
+            str(
+                getattr(check, "reason", None)
+                or getattr(check, "name", None)
+                or default_msg
+            ),
             max_chars=160,
         )
         ptr = FeedbackPointer(
             location=_format_check_location(check, idx),
-            rule_id=str(getattr(check, "qualityId", "") or getattr(check, "name", "") or "").strip() or None,
+            rule_id=(
+                str(
+                    getattr(check, "qualityId", "")
+                    or getattr(check, "name", "")
+                    or ""
+                ).strip()
+                or None
+            ),
             hint=reason_msg or default_msg,
         )
         if check_res == "warning":
@@ -737,8 +784,168 @@ def execute_datacontract_dq_check(
         failure_class=CheckFailureClass.NONE,
         summary=(
             f"All {len(quality_checks)} declared executable DQ rule(s) passed{warning_suffix} "
-            f"via datacontract-cli {compat.version}."
+            f"via datacontract-cli {compat_version}."
         ),
         pointers=tuple(warning_pointers),
         evidence=base_evidence,
+    )
+
+
+def execute_datacontract_dq_check(
+    contract: OpenDataContractStandard,
+    *,
+    config: DataContractDQConfig | None = None,
+    version_getter: Callable[[], str] | None = None,
+    datacontract_cls: type[Any] | None = None,
+) -> RawCheckOutcome:
+    """Execute delegated quality checks via datacontract-cli>=1.2.0 with fail-closed alignment."""
+    cfg = config or DataContractDQConfig()
+    filters_dict = dict(cfg.filters) if cfg.filters else None
+    requested_quality_ids = sorted(
+        {qid.strip() for qid in cfg.quality_ids if qid and qid.strip()}
+    )
+
+    compat = verify_datacontract_cli_compatibility(
+        version_getter=version_getter,
+        datacontract_cls=datacontract_cls,
+        require_filters=filters_dict is not None,
+        require_filter_expr=bool(cfg.filter_expr),
+        require_quality_ids=bool(requested_quality_ids),
+    )
+    if not compat.compatible:
+        return RawCheckOutcome(
+            outcome=CheckOutcome.INDETERMINATE,
+            failure_class=CheckFailureClass.ENVIRONMENT_PRECONDITION,
+            summary=compat.reason or "Incompatible datacontract-cli environment.",
+            reason_codes=(compat.reason_code or "DATACONTRACT_CLI_VERSION_UNSUPPORTED",),
+            evidence={
+                "datacontract_cli_version": compat.version,
+                "min_supported_version": ".".join(str(x) for x in MIN_DATACONTRACT_CLI_VERSION),
+            },
+        )
+
+    declared_or_fail = _resolve_declared_rules_or_fail(
+        contract,
+        cfg=cfg,
+        requested_quality_ids=requested_quality_ids,
+        compat_version=compat.version,
+    )
+    if isinstance(declared_or_fail, RawCheckOutcome):
+        return declared_or_fail
+    declared_rules = declared_or_fail
+
+    dc_cls = datacontract_cls or _default_datacontract_cls()
+    init_kwargs = _build_init_kwargs(
+        contract,
+        cfg,
+        filters_dict=filters_dict,
+        requested_quality_ids=requested_quality_ids,
+    )
+
+    stdout_buf = io.StringIO()
+    stderr_buf = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(stdout_buf), contextlib.redirect_stderr(stderr_buf):
+            runner = dc_cls(**init_kwargs)
+            run = runner.test()
+    except Exception as exc:
+        return RawCheckOutcome(
+            outcome=CheckOutcome.INDETERMINATE,
+            failure_class=CheckFailureClass.EXECUTION_ERROR,
+            summary=f"Delegated datacontract-cli execution raised {type(exc).__name__}: {redact_text(str(exc))}",
+            reason_codes=("DATACONTRACT_CLI_EXECUTION_ERROR",),
+            evidence={
+                "datacontract_cli_version": compat.version,
+                "error_type": type(exc).__name__,
+                "error_message": redact_text(str(exc)),
+                "captured_stdout": redact_text(stdout_buf.getvalue(), max_chars=512),
+                "captured_stderr": redact_text(stderr_buf.getvalue(), max_chars=512),
+                "data_slice": cfg.data_slice,
+            },
+        )
+
+    raw_stdout = stdout_buf.getvalue()
+    raw_stderr = stderr_buf.getvalue()
+    redacted_stdout = redact_text(raw_stdout, max_chars=512)
+    redacted_stderr = redact_text(raw_stderr, max_chars=512)
+
+    parsed_or_fail = _validate_run_contract_shape(
+        run,
+        compat_version=compat.version,
+        redacted_stdout=redacted_stdout,
+        redacted_stderr=redacted_stderr,
+    )
+    if isinstance(parsed_or_fail, RawCheckOutcome):
+        return parsed_or_fail
+    run_result, quality_checks, general_errors = parsed_or_fail
+
+    executed_quality_ids = sorted(
+        {
+            str(getattr(chk, "qualityId", "") or "").strip()
+            for _, chk, _ in quality_checks
+            if str(getattr(chk, "qualityId", "") or "").strip()
+        }
+    )
+    base_evidence: dict[str, Any] = {
+        "datacontract_cli_version": compat.version,
+        "datacontract_run_id": getattr(run, "runId", None),
+        "run_contract_id": _clean_optional_str(getattr(run, "dataContractId", None)),
+        "run_contract_version": _clean_optional_str(getattr(run, "dataContractVersion", None)),
+        "run_server": _clean_optional_str(getattr(run, "server", None)),
+        "server": cfg.server,
+        "schema_name": cfg.schema_name,
+        "filters": filters_dict,
+        "filter_expr": cfg.filter_expr,
+        "data_slice": cfg.data_slice,
+        "declared_rule_count": len(declared_rules),
+        "declared_quality_ids": sorted(
+            {rule.quality_id for rule in declared_rules if rule.quality_id is not None}
+        ),
+        "executed_check_count": len(quality_checks),
+        "executed_quality_ids": executed_quality_ids,
+        "run_result": run_result,
+        "include_failed_samples": False,
+        "captured_stdout_chars": len(raw_stdout),
+        "captured_stderr_chars": len(raw_stderr),
+    }
+    failure_evidence: dict[str, Any] = {
+        **base_evidence,
+        "captured_stdout": redacted_stdout,
+        "captured_stderr": redacted_stderr,
+    }
+
+    identity_failure = _verify_run_identity(
+        run,
+        contract=contract,
+        cfg=cfg,
+        failure_evidence=failure_evidence,
+    )
+    if identity_failure is not None:
+        return identity_failure
+
+    if general_errors:
+        return RawCheckOutcome(
+            outcome=CheckOutcome.INDETERMINATE,
+            failure_class=CheckFailureClass.DATA_QUALITY_FAILURE,
+            summary=f"Delegated datacontract-cli encountered {len(general_errors)} execution error(s).",
+            pointers=tuple(general_errors),
+            reason_codes=("DATACONTRACT_CLI_EXECUTION_ERROR",),
+            evidence=failure_evidence,
+        )
+
+    alignment_failure = _verify_declared_vs_executed_alignment(
+        declared_rules,
+        quality_checks,
+        set(executed_quality_ids),
+        failure_evidence=failure_evidence,
+    )
+    if alignment_failure is not None:
+        return alignment_failure
+
+    return _classify_quality_checks(
+        quality_checks,
+        run_result=run_result,
+        compat_version=compat.version,
+        base_evidence=base_evidence,
+        failure_evidence=failure_evidence,
     )

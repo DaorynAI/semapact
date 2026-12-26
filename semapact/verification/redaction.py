@@ -128,16 +128,35 @@ def contains_unredacted_secrets(payload: Any) -> bool:
     return False
 
 
-def redact_text(text: str, *, max_chars: int | None = None) -> str:
-    """Strip raw stack traces, redact credentials/tokens, and bound length deterministically."""
+def _redact_text_unbounded(text: str) -> str:
     cleaned = _TRACEBACK_START_RE.sub("[TRACEBACK REDACTED]", text)
     cleaned = _STACK_FRAME_RE.sub("[STACK FRAME REDACTED]", cleaned)
     for pattern, replacement in _SECRET_TEXT_REPLACEMENTS:
         cleaned = pattern.sub(replacement, cleaned)
-    cleaned = " ".join(cleaned.split())
-    if max_chars is not None:
-        return truncate_bounded_text(cleaned, max_chars=max_chars)
-    return cleaned
+    return " ".join(cleaned.split())
+
+
+def _find_trailing_redaction_boundary(text: str) -> int:
+    starts: list[int] = []
+    for pattern, replacement in _SECRET_TEXT_REPLACEMENTS:
+        for match in pattern.finditer(text):
+            if match.expand(replacement) != match.group(0):
+                starts.append(match.start())
+    return min(starts) if starts else 0
+
+
+def redact_text(text: str, *, max_chars: int | None = None) -> str:
+    """Strip raw stack traces, redact credentials/tokens, and bound length deterministically."""
+    cleaned = _redact_text_unbounded(text)
+    if max_chars is None:
+        return cleaned
+    truncated = truncate_bounded_text(cleaned, max_chars=max_chars)
+    while _redact_text_unbounded(truncated) != truncated:
+        cut_at = _find_trailing_redaction_boundary(truncated)
+        if cut_at <= 0:
+            return "..."[:max_chars]
+        truncated = truncated[:cut_at].rstrip() + "..."
+    return truncated
 
 
 def truncate_bounded_text(text: str, *, max_chars: int) -> str:

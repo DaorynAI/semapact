@@ -185,3 +185,46 @@ def test_verification_service_persists_to_operational_store_without_touching_git
 
     # Three-Store Boundary: Git governance ledger directory must remain completely untouched
     assert not git_ledger_dir.exists()
+
+
+def test_sqlite_roundtrip_accepts_redacted_feedback_at_truncation_boundaries(
+    tmp_path: Path,
+) -> None:
+    """build_check_result() redacted feedback must survive SQLite JSON round-trip cleanly."""
+    from semapact.verification import MAX_FEEDBACK_SUMMARY_CHARS, MAX_POINTER_HINT_CHARS
+
+    db_path = tmp_path / "ops_redacted_roundtrip.sqlite"
+    store = create_operational_check_history_store(f"sqlite:///{db_path}")
+    assert store is not None
+
+    now = datetime(2026, 12, 26, 2, 15, tzinfo=UTC)
+    result = build_check_result(
+        check_id="dq.datacontract",
+        tier=CheckTier.L2_CLOUD_RUNTIME,
+        outcome=CheckOutcome.FAIL,
+        failure_class=CheckFailureClass.DATA_QUALITY_FAILURE,
+        input_bindings=_binding("orders-dp"),
+        summary=("z" * (MAX_FEEDBACK_SUMMARY_CHARS - 10)) + " Bearer tok_live_998877",
+        pointers=(
+            FeedbackPointer(
+                location="https://svc:topsecret@dbc.example.com/sql?token=dapi12345678",
+                rule_id="rule-Bearer tok_rule_999",
+                hint=("h" * (MAX_POINTER_HINT_CHARS - 12)) + " password=supersecret",
+            ),
+        ),
+        recorded_at=now,
+        duration_ms=12,
+    )
+    rec = build_operational_check_record(result, evaluation_id="eval-rt", run_id="run-rt")
+    store.record_check_result(rec)
+
+    loaded = store.list_check_results(run_id="run-rt")
+    assert loaded == (rec,)
+
+    with sqlite3.connect(db_path) as conn:
+        raw_payload = conn.execute(
+            "SELECT payload_json FROM check_results WHERE record_id = ?",
+            (rec.record_id,),
+        ).fetchone()[0]
+    for secret in ("tok_live_998877", "topsecret", "dapi12345678", "tok_rule_999", "supersecret"):
+        assert secret not in raw_payload
