@@ -149,6 +149,8 @@ def test_core_imports_stay_lazy_for_optional_dependencies() -> None:
         "import semapact.lifecycle\n"
         "import semapact.reconciliation\n"
         "import semapact.verification\n"
+        "import semapact.verification.control_totals\n"
+        "import semapact.verification.source_recon\n"
         "import semapact.application.services.builtin_checks\n"
         "import semapact.interfaces.commands.check_cmd\n"
         "loaded = sorted({m.split('.')[0] for m in sys.modules})\n"
@@ -305,19 +307,28 @@ def test_no_ad_hoc_validation_severity_string_checks_outside_validator() -> None
 
 
 def test_single_authority_for_verification_redaction() -> None:
-    """Application services must delegate redaction to semapact.verification.redaction."""
+    """Application services, verification submodules, and platforms must delegate redaction to verification.redaction."""
     violations: list[str] = []
-    services_dir = SEMAPACT_ROOT / "application" / "services"
-    for py_file in sorted(services_dir.glob("*.py")):
-        rel = py_file.relative_to(REPO_ROOT).as_posix()
-        tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
-        for node in ast.walk(tree):
-            if isinstance(node, ast.FunctionDef) and "redact" in node.name.lower():
-                violations.append(
-                    f"{rel}:{node.lineno}:{node.name} duplicates verification redaction authority"
-                )
+    scan_dirs = (
+        SEMAPACT_ROOT / "application" / "services",
+        SEMAPACT_ROOT / "platforms",
+        SEMAPACT_ROOT / "verification",
+    )
+    for scan_dir in scan_dirs:
+        for py_file in sorted(scan_dir.rglob("*.py")):
+            rel = py_file.relative_to(REPO_ROOT).as_posix()
+            if rel == "semapact/verification/redaction.py":
+                continue
+            tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.FunctionDef) and "redact" in node.name.lower():
+                    if rel == "semapact/verification/models.py" and node.name == "_validate_redacted_evidence":
+                        continue
+                    violations.append(
+                        f"{rel}:{node.lineno}:{node.name} duplicates verification redaction authority"
+                    )
 
-    assert not violations, "Duplicate redaction helpers in application/services:\n" + "\n".join(violations)
+    assert not violations, "Duplicate redaction helpers found:\n" + "\n".join(violations)
 
 
 def test_contract_status_is_always_governed_and_never_ignored() -> None:

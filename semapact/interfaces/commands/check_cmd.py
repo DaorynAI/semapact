@@ -8,6 +8,7 @@ exact same `build_builtin_check_registry` + `VerificationService` +
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 from dataclasses import dataclass
 from pathlib import Path
@@ -35,10 +36,16 @@ from semapact.reconciliation import (
     SystemColumnRule,
 )
 from semapact.verification import (
+    ArtifactDigestBinding,
     CheckExecutionBatch,
     CheckInputBinding,
     CheckTier,
+    ControlTotalsContract,
+    ControlTotalsMetricReader,
+    ControlTotalSnapshot,
     DataContractDQConfig,
+    load_control_totals_contract,
+    load_control_totals_snapshot,
 )
 
 
@@ -117,9 +124,14 @@ def run_check_run(args: argparse.Namespace) -> CheckCommandResult:
         if getattr(args, "approval", None)
         else None
     )
+    control_totals_path = getattr(args, "control_totals", None)
+    control_totals_snapshot_path = getattr(args, "control_totals_snapshot", None)
 
     explicit_contract_id = getattr(args, "contract_id", None)
     includes_odcs_lint = run_all or (check_ids is not None and "odcs.lint" in check_ids)
+    includes_source_recon = run_all or (
+        check_ids is not None and "source.recon" in check_ids
+    )
     can_defer_candidate_load = includes_odcs_lint and (
         bool(str(explicit_contract_id or "").strip()) or bundle is not None
     )
@@ -135,6 +147,18 @@ def run_check_run(args: argparse.Namespace) -> CheckCommandResult:
             # VerificationService emits structured JSON, persists history, and short-circuits L1/L2.
             candidate_contract = None
 
+    has_other_contract_id_source = (
+        bool(str(explicit_contract_id or "").strip())
+        or (candidate_contract is not None and bool(str(candidate_contract.id or "").strip()))
+        or bundle is not None
+    )
+    control_totals_contract, control_totals_snapshot = _load_source_recon_artifacts(
+        control_totals_path=control_totals_path,
+        control_totals_snapshot_path=control_totals_snapshot_path,
+        includes_source_recon=includes_source_recon,
+        has_other_contract_id_source=has_other_contract_id_source,
+    )
+
     base_contract = loader.load(base_path) if base_path else None
     main_contract = loader.load(main_base_path) if main_base_path else None
 
@@ -149,6 +173,7 @@ def run_check_run(args: argparse.Namespace) -> CheckCommandResult:
         explicit=explicit_contract_id,
         candidate_contract=candidate_contract,
         bundle=bundle,
+        control_totals_contract=control_totals_contract,
     )
 
     # Resolve prior Prod ContractRelease (explicit artifact or ledger query)
@@ -194,6 +219,10 @@ def run_check_run(args: argparse.Namespace) -> CheckCommandResult:
     )
     dq_config = _build_dq_config(args)
 
+    control_totals_reader: ControlTotalsMetricReader | None = None
+    if run_all or (check_ids is not None and "source.recon" in check_ids):
+        control_totals_reader = _build_control_totals_reader(args)
+
     inputs = BuiltinCheckInputs(
         candidate_contract=candidate_contract,
         candidate_contract_path=candidate_path,
@@ -221,6 +250,12 @@ def run_check_run(args: argparse.Namespace) -> CheckCommandResult:
         reconcile_fallback_runtime_target=getattr(args, "runtime", None),
         system_column_exclusions=system_column_exclusions,
         dq_config=dq_config,
+        control_totals_contract=control_totals_contract,
+        control_totals_contract_path=control_totals_path,
+        control_totals_snapshot=control_totals_snapshot,
+        control_totals_snapshot_path=control_totals_snapshot_path,
+        control_totals_reader=control_totals_reader,
+        source_recon_mandatory=bool(getattr(args, "source_recon_mandatory", False)),
     )
 
     candidate_rev = getattr(args, "candidate_revision_ref", None) or (
@@ -229,11 +264,17 @@ def run_check_run(args: argparse.Namespace) -> CheckCommandResult:
     if not candidate_rev or not str(candidate_rev).strip():
         raise ValidationError("--candidate-revision-ref is required")
 
+    companion_digests = _build_companion_digests(
+        control_totals_path=control_totals_path,
+        control_totals_snapshot_path=control_totals_snapshot_path,
+    )
+
     binding = CheckInputBinding(
         contract_id=contract_id,
         candidate_revision_ref=str(candidate_rev).strip(),
         base_revision_ref=getattr(args, "base_revision_ref", None)
         or getattr(args, "main_revision_ref", None),
+        companion_artifact_digests=companion_digests,
         environment=getattr(args, "environment", None),
         runtime_run_id=getattr(args, "runtime_run_id", None),
         data_slice=getattr(args, "data_slice", None),
@@ -264,11 +305,41 @@ def run_check_run(args: argparse.Namespace) -> CheckCommandResult:
     )
 
 
+def _load_source_recon_artifacts(
+    *,
+    control_totals_path: str | None,
+    control_totals_snapshot_path: str | None,
+    includes_source_recon: bool,
+    has_other_contract_id_source: bool,
+) -> tuple[ControlTotalsContract | None, ControlTotalSnapshot | None]:
+    """Load optional control-totals artifacts, deferring parse errors into source.recon when possible."""
+    contract: ControlTotalsContract | None = None
+    if control_totals_path and (includes_source_recon or not has_other_contract_id_source):
+        try:
+            contract = load_control_totals_contract(control_totals_path)
+        except Exception:
+            if not (includes_source_recon and has_other_contract_id_source):
+                raise
+            contract = None
+
+    snapshot: ControlTotalSnapshot | None = None
+    if control_totals_snapshot_path and includes_source_recon:
+        try:
+            snapshot = load_control_totals_snapshot(control_totals_snapshot_path)
+        except Exception:
+            if not (has_other_contract_id_source or contract is not None):
+                raise
+            snapshot = None
+
+    return contract, snapshot
+
+
 def _resolve_contract_id(
     *,
     explicit: str | None,
     candidate_contract: Any,
     bundle: ReleaseBundle | None,
+    control_totals_contract: ControlTotalsContract | None = None,
 ) -> str:
     if explicit and explicit.strip():
         return explicit.strip()
@@ -276,9 +347,70 @@ def _resolve_contract_id(
         return str(candidate_contract.id).strip()
     if bundle is not None:
         return bundle.decision.contract_id
+    if control_totals_contract is not None:
+        return control_totals_contract.contract_id
     raise ValidationError(
-        "Unable to resolve contract_id; provide --candidate, --bundle, or --contract-id"
+        "Unable to resolve contract_id; provide --candidate, --bundle, --control-totals, or --contract-id"
     )
+
+
+def _build_control_totals_reader(
+    args: argparse.Namespace,
+) -> ControlTotalsMetricReader | None:
+    duckdb_path = getattr(args, "duckdb_path", None)
+    platform = str(getattr(args, "platform", None) or "").strip().casefold()
+    warehouse_id = getattr(args, "warehouse_id", None)
+    has_databricks_driver = platform == "databricks" and bool(warehouse_id)
+
+    if duckdb_path and has_databricks_driver:
+        raise ValidationError(
+            "--duckdb-path and Databricks (--platform databricks --warehouse-id) "
+            "are mutually exclusive drivers for source.recon"
+        )
+
+    if duckdb_path:
+        from semapact.platforms.duckdb.control_totals import DuckDBControlTotalsReader
+
+        return DuckDBControlTotalsReader(duckdb_path=duckdb_path)
+
+    if has_databricks_driver:
+        from semapact.platforms.databricks.configuration import (
+            create_configured_databricks_workspace_client,
+        )
+        from semapact.platforms.databricks.control_totals import (
+            DatabricksControlTotalsReader,
+        )
+
+        return DatabricksControlTotalsReader(
+            warehouse_id=warehouse_id,
+            client=create_configured_databricks_workspace_client(),
+        )
+    return None
+
+
+def _build_companion_digests(
+    *,
+    control_totals_path: str | None,
+    control_totals_snapshot_path: str | None,
+) -> tuple[ArtifactDigestBinding, ...]:
+    bindings: list[ArtifactDigestBinding] = []
+    for label, raw_path in (
+        ("control_totals", control_totals_path),
+        ("control_totals_snapshot", control_totals_snapshot_path),
+    ):
+        if not raw_path:
+            continue
+        file_path = Path(raw_path)
+        if not file_path.is_file():
+            continue
+        digest = hashlib.sha256(file_path.read_bytes()).hexdigest()
+        bindings.append(
+            ArtifactDigestBinding(
+                path=f"{label}/{file_path.name}",
+                sha256=f"sha256:{digest}",
+            )
+        )
+    return tuple(bindings)
 
 
 def _load_json_model(path: str, model_type: type[Any]) -> Any:

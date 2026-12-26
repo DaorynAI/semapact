@@ -148,6 +148,8 @@ files = [
   "semapact/history",
   "semapact/lifecycle",
   "semapact/observation",
+  "semapact/platforms/databricks/control_totals.py",
+  "semapact/platforms/duckdb/control_totals.py",
   "semapact/reconciliation",
   "semapact/revision",
   "semapact/runtime",

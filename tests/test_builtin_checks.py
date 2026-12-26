@@ -236,6 +236,7 @@ def test_builtin_check_registry_registers_all_trusted_checks_in_tier_order() -> 
     assert by_id["governance.dual_baseline"].tier is CheckTier.L0_STATIC
     assert by_id["governance.approval"].tier is CheckTier.L0_STATIC
     assert by_id["runtime.readiness"].tier is CheckTier.L1_LOCAL_EXEC
+    assert by_id["source.recon"].tier is CheckTier.L1_LOCAL_EXEC
     assert by_id["dq.datacontract"].tier is CheckTier.L2_CLOUD_RUNTIME
     assert by_id["runtime.reconcile"].tier is CheckTier.L2_CLOUD_RUNTIME
 
@@ -768,3 +769,75 @@ def test_dual_baseline_ordinary_block_preserves_baseline_decision_reason_pointer
     assert res.failure_class is CheckFailureClass.GOVERNANCE_POLICY
     pointer_rules = {p.rule_id for p in res.feedback_summary.pointers}
     assert "CONTRACT_VERSION_MANUALLY_CHANGED" in pointer_rules
+
+
+def test_source_recon_builtin_check_short_circuits_l2_and_blocks_mandatory_unsupported() -> None:
+    from semapact.verification import (
+        ComparisonMode,
+        ControlTotalExpectation,
+        ControlTotalMetricType,
+        ControlTotalsContract,
+        MetricObservation,
+    )
+
+    ct_contract = ControlTotalsContract(
+        contract_id="orders-dp",
+        target_asset="orders_view",
+        data_slice="2026-12-01..2026-12-07",
+        expectations=(
+            ControlTotalExpectation(
+                expectation_id="row_count",
+                metric_type=ControlTotalMetricType.ROW_COUNT,
+                comparison=ComparisonMode.EXACT,
+                expected_value=10.0,
+            ),
+        ),
+    )
+
+    class _MismatchReader:
+        driver_name = "stub"
+        supported_metrics = frozenset(ControlTotalMetricType)
+
+        def read_target_metric(self, contract: Any, expectation: Any) -> MetricObservation:
+            return MetricObservation(
+                value=20.0,
+                observation_fingerprint="sha256:" + "c" * 64,
+                driver_name="stub",
+            )
+
+        def read_reference_metric(self, contract: Any, expectation: Any) -> MetricObservation:
+            raise AssertionError("not used")
+
+    recon_stub = _StubReconciliationService(status=RuntimeDriftStatus.IN_SYNC, captured_exclusions=[])
+    reg_fail = build_builtin_check_registry(
+        BuiltinCheckInputs(
+            candidate_contract_path="contracts/orders.yaml",
+            control_totals_contract=ct_contract,
+            control_totals_reader=_MismatchReader(),
+            reconciliation_service=recon_stub,  # type: ignore[arg-type]
+        )
+    )
+    batch_fail = VerificationService(registry=reg_fail).evaluate(
+        input_bindings=_binding(),
+        check_ids=["source.recon", "runtime.reconcile"],
+    ).batch
+    assert batch_fail.short_circuited_at_tier is CheckTier.L1_LOCAL_EXEC
+    assert batch_fail.results[0].outcome is CheckOutcome.FAIL
+    assert batch_fail.results[0].failure_class is CheckFailureClass.CONTROL_TOTALS_MISMATCH
+    assert batch_fail.results[1].outcome is CheckOutcome.SKIPPED
+    assert recon_stub.captured_exclusions == []
+
+    # Mandatory with no reader -> BLOCK + UNSUPPORTED_MANDATORY_CHECK (never PASS)
+    reg_mandatory = build_builtin_check_registry(
+        BuiltinCheckInputs(
+            control_totals_contract=ct_contract,
+            control_totals_reader=None,
+            source_recon_mandatory=True,
+        )
+    )
+    res_block = VerificationService(registry=reg_mandatory).evaluate(
+        input_bindings=_binding(),
+        check_ids=["source.recon"],
+    ).batch.results[0]
+    assert res_block.outcome is CheckOutcome.BLOCK
+    assert res_block.failure_class is CheckFailureClass.UNSUPPORTED_MANDATORY_CHECK

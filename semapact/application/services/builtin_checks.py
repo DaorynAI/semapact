@@ -3,7 +3,7 @@
 Composes authoritative SemaPact primitives across strict cost tiers:
 - L0_STATIC: odcs.lint, governance.policy (with Anti-Reward-Hacking guardrails),
   governance.dual_baseline, governance.approval
-- L1_LOCAL_EXEC: runtime.readiness
+- L1_LOCAL_EXEC: runtime.readiness, source.recon
 - L2_CLOUD_RUNTIME: dq.datacontract, runtime.reconcile
 """
 
@@ -38,7 +38,10 @@ from semapact.verification import (
     CheckTrustSource,
     FeedbackPointer,
     RawCheckOutcome,
+    evaluate_control_totals,
     execute_datacontract_dq_check,
+    load_control_totals_contract,
+    load_control_totals_snapshot,
 )
 
 # Deterministic tier-ordered canonical built-in check identifiers.
@@ -48,6 +51,7 @@ BUILTIN_CHECK_IDS: tuple[str, ...] = (
     "governance.policy",
     "odcs.lint",
     "runtime.readiness",
+    "source.recon",
     "dq.datacontract",
     "runtime.reconcile",
 )
@@ -815,6 +819,58 @@ def build_builtin_check_registry(
             evidence=evidence,
         )
 
+    def _handle_source_recon(ctx: CheckExecutionContext) -> RawCheckOutcome:
+        resolved = _resolve_inputs(ctx)
+        ct_contract = resolved.control_totals_contract
+        if ct_contract is None and resolved.control_totals_contract_path:
+            try:
+                ct_contract = load_control_totals_contract(
+                    resolved.control_totals_contract_path
+                )
+            except Exception as exc:
+                return RawCheckOutcome(
+                    outcome=CheckOutcome.BLOCK,
+                    failure_class=CheckFailureClass.CONTROL_TOTALS_MISMATCH,
+                    summary=f"Failed to load control-totals contract: {exc}",
+                    pointers=(
+                        FeedbackPointer(
+                            location=resolved.control_totals_contract_path,
+                            rule_id="CONTROL_TOTALS_LOAD_FAILED",
+                            hint=str(exc) or "Invalid control-totals contract",
+                        ),
+                    ),
+                    reason_codes=("CONTROL_TOTALS_LOAD_FAILED",),
+                )
+
+        ct_snapshot = resolved.control_totals_snapshot
+        if ct_snapshot is None and resolved.control_totals_snapshot_path:
+            try:
+                ct_snapshot = load_control_totals_snapshot(
+                    resolved.control_totals_snapshot_path
+                )
+            except Exception as exc:
+                return RawCheckOutcome(
+                    outcome=CheckOutcome.BLOCK,
+                    failure_class=CheckFailureClass.CONTROL_TOTALS_MISMATCH,
+                    summary=f"Failed to load control-totals snapshot: {exc}",
+                    pointers=(
+                        FeedbackPointer(
+                            location=resolved.control_totals_snapshot_path,
+                            rule_id="CONTROL_TOTALS_SNAPSHOT_LOAD_FAILED",
+                            hint=str(exc) or "Invalid control-totals snapshot",
+                        ),
+                    ),
+                    reason_codes=("CONTROL_TOTALS_SNAPSHOT_LOAD_FAILED",),
+                )
+
+        return evaluate_control_totals(
+            control_totals=ct_contract,
+            input_bindings=ctx.input_bindings,
+            reader=resolved.control_totals_reader,
+            snapshot=ct_snapshot,
+            mandatory=resolved.source_recon_mandatory,
+        )
+
     def _handle_dq_datacontract(ctx: CheckExecutionContext) -> RawCheckOutcome:
         resolved = _resolve_inputs(ctx)
         contract = _load_candidate(resolved)
@@ -881,6 +937,16 @@ def build_builtin_check_registry(
             trust_source=CheckTrustSource.BUILTIN,
             hard_gate=True,
             description="Verify runtime environment and storage prerequisites via ReadinessService probes.",
+        )
+    )
+    registry.register(
+        CheckSpec(
+            check_id="source.recon",
+            tier=CheckTier.L1_LOCAL_EXEC,
+            handler=_handle_source_recon,
+            trust_source=CheckTrustSource.BUILTIN,
+            hard_gate=True,
+            description="Reconcile read-only Public Control-Totals aggregates against pinned snapshot or Bronze reference.",
         )
     )
     registry.register(

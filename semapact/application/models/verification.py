@@ -14,7 +14,13 @@ from semapact.approval import ApprovalRecord
 from semapact.governance import PriorProdReleaseRef, ProdDeploymentEvidence
 from semapact.history import ApprovalHistoryRepository
 from semapact.reconciliation import SystemColumnExclusionPolicy
-from semapact.verification import CheckExecutionBatch, DataContractDQConfig
+from semapact.verification import (
+    CheckExecutionBatch,
+    ControlTotalsContract,
+    ControlTotalsMetricReader,
+    ControlTotalSnapshot,
+    DataContractDQConfig,
+)
 
 if TYPE_CHECKING:
     from semapact.application.services.readiness import ReadinessService
@@ -66,6 +72,14 @@ class BuiltinCheckInputs:
     dq_config: DataContractDQConfig | None = None
     dq_version_getter: Callable[[], str] | None = None
     dq_datacontract_cls: type[Any] | None = None
+
+    # Read-only Public Control-Totals source-recon inputs
+    control_totals_contract: ControlTotalsContract | None = None
+    control_totals_contract_path: str | None = None
+    control_totals_snapshot: ControlTotalSnapshot | None = None
+    control_totals_snapshot_path: str | None = None
+    control_totals_reader: ControlTotalsMetricReader | None = None
+    source_recon_mandatory: bool = False
 
 
 @dataclass(frozen=True)
