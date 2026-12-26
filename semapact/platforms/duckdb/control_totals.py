@@ -2,21 +2,14 @@
 
 from __future__ import annotations
 
-import hashlib
-import math
+import contextlib
+from collections.abc import Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from semapact.exceptions import ValidationError
-from semapact.utils.deterministic import canonical_compact_json
-from semapact.verification.control_totals import (
-    ControlTotalExpectation,
-    ControlTotalMetricType,
-    ControlTotalsContract,
-    assert_readonly_select_sql,
-    build_control_total_select_sql,
-)
-from semapact.verification.source_recon import MetricObservation
+from semapact.verification.control_totals import assert_readonly_select_sql
+from semapact.verification.source_recon import SQLControlTotalsReaderBase
 
 
 def _open_readonly_duckdb(path: Path) -> Any:
@@ -32,11 +25,11 @@ def _open_readonly_duckdb(path: Path) -> Any:
     return duckdb.connect(str(path), read_only=True)
 
 
-class DuckDBControlTotalsReader:
+class DuckDBControlTotalsReader(SQLControlTotalsReaderBase):
     """Read-only scalar aggregate reader backed by DuckDB (file read_only=True or connection)."""
 
     driver_name: str = "duckdb"
-    supported_metrics: frozenset[ControlTotalMetricType] = frozenset(ControlTotalMetricType)
+    quote_char: Literal['"', "`"] = '"'
 
     def __init__(
         self,
@@ -50,58 +43,37 @@ class DuckDBControlTotalsReader:
             )
         self._duckdb_path = Path(duckdb_path) if duckdb_path is not None else None
         self._connection = connection
+        self._batch_connection: Any | None = None
 
-    def read_target_metric(
-        self,
-        contract: ControlTotalsContract,
-        expectation: ControlTotalExpectation,
-    ) -> MetricObservation:
-        sql = build_control_total_select_sql(
-            contract,
-            expectation,
-            quote_char='"',
-            for_reference=False,
-        )
-        asset = expectation.target_asset or contract.target_asset
-        return self._execute_metric(
-            sql=sql,
-            asset=asset,
-            metric_type=expectation.metric_type,
-            query_role="target",
-        )
-
-    def read_reference_metric(
-        self,
-        contract: ControlTotalsContract,
-        expectation: ControlTotalExpectation,
-    ) -> MetricObservation:
-        if expectation.reference_source is None:
+    @contextlib.contextmanager
+    def batch_session(self) -> Iterator[None]:
+        """Hold one read_only=True DuckDB connection across a batch for snapshot atomicity."""
+        if self._connection is not None or self._batch_connection is not None:
+            yield
+            return
+        if self._duckdb_path is None:
             raise ValidationError(
-                f"Expectation '{expectation.expectation_id}' does not define reference_source"
+                "DuckDBControlTotalsReader has no connection or duckdb_path"
             )
-        sql = build_control_total_select_sql(
-            contract,
-            expectation,
-            quote_char='"',
-            for_reference=True,
-        )
-        metric_type = expectation.reference_source.metric_type or expectation.metric_type
-        return self._execute_metric(
-            sql=sql,
-            asset=expectation.reference_source.asset,
-            metric_type=metric_type,
-            query_role="reference",
-        )
+        con = _open_readonly_duckdb(self._duckdb_path)
+        self._batch_connection = con
+        try:
+            yield
+        finally:
+            self._batch_connection = None
+            con.close()
 
     def execute_readonly_scalar(self, sql: str) -> float | None:
         """Execute one validated read-only SELECT statement and return its single scalar value."""
         safe_sql = assert_readonly_select_sql(sql)
         owned_con: Any | None = None
-        con = self._connection
+        con = self._connection if self._connection is not None else self._batch_connection
         try:
             if con is None:
                 if self._duckdb_path is None:
-                    raise ValidationError("DuckDBControlTotalsReader has no connection or duckdb_path")
+                    raise ValidationError(
+                        "DuckDBControlTotalsReader has no connection or duckdb_path"
+                    )
                 owned_con = _open_readonly_duckdb(self._duckdb_path)
                 con = owned_con
             rows = con.execute(safe_sql).fetchmany(2)
@@ -118,36 +90,4 @@ class DuckDBControlTotalsReader:
         raw_val = rows[0][0]
         if raw_val is None:
             return None
-        numeric = float(raw_val)
-        return numeric
-
-    def _execute_metric(
-        self,
-        *,
-        sql: str,
-        asset: str,
-        metric_type: ControlTotalMetricType,
-        query_role: str,
-    ) -> MetricObservation:
-        value = self.execute_readonly_scalar(sql)
-        fingerprint_payload = {
-            "driver": self.driver_name,
-            "query_role": query_role,
-            "asset": asset,
-            "metric_type": metric_type.value,
-            "sql_sha256": hashlib.sha256(sql.encode("utf-8")).hexdigest(),
-            "value": value if (value is not None and math.isfinite(value)) else repr(value),
-        }
-        digest = hashlib.sha256(
-            canonical_compact_json(fingerprint_payload).encode("utf-8")
-        ).hexdigest()
-        return MetricObservation(
-            value=value,
-            observation_fingerprint=f"sha256:{digest}",
-            driver_name=self.driver_name,
-            metadata={
-                "asset": asset,
-                "query_role": query_role,
-                "metric_type": metric_type.value,
-            },
-        )
+        return float(raw_val)

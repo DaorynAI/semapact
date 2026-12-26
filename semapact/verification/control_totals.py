@@ -30,9 +30,8 @@ from semapact.verification.models import VerificationModel
 
 _EXPECTATION_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 _SHA256_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
-_SINGLE_QUOTED_LITERAL_RE = re.compile(r"'(?:''|[^'])*'")
 
-_FORBIDDEN_SQL_KEYWORDS: frozenset[str] = frozenset(
+_FORBIDDEN_IDENTIFIER_KEYWORDS: frozenset[str] = frozenset(
     {
         "ALTER",
         "ATTACH",
@@ -46,25 +45,26 @@ _FORBIDDEN_SQL_KEYWORDS: frozenset[str] = frozenset(
         "DROP",
         "EXEC",
         "EXECUTE",
-        "EXPORT",
         "GRANT",
-        "IMPORT",
         "INSERT",
         "INSTALL",
         "INTO",
-        "LOAD",
         "MERGE",
         "PRAGMA",
         "REPLACE",
         "REVOKE",
         "ROLLBACK",
-        "SET",
         "TRANSACTION",
         "TRUNCATE",
         "UPDATE",
-        "USE",
         "VACUUM",
     }
+)
+
+# Statement-level keywords forbidden in unquoted SQL / predicates (includes LOAD/EXPORT/IMPORT/SET/USE,
+# while allowing quoted business columns such as "load", "export", "import" in generated SQL).
+_FORBIDDEN_SQL_KEYWORDS: frozenset[str] = _FORBIDDEN_IDENTIFIER_KEYWORDS | frozenset(
+    {"EXPORT", "IMPORT", "LOAD", "SET", "USE"}
 )
 
 _FORBIDDEN_PREDICATE_KEYWORDS: frozenset[str] = _FORBIDDEN_SQL_KEYWORDS | frozenset(
@@ -95,7 +95,7 @@ def validate_sql_column_identifier(value: str, role: str = "column") -> str:
         validate_simple_sql_identifier(cleaned, role)
     except ValidationError as exc:
         raise ValueError(str(exc)) from exc
-    if cleaned.upper() in _FORBIDDEN_SQL_KEYWORDS:
+    if cleaned.upper() in _FORBIDDEN_IDENTIFIER_KEYWORDS:
         raise ValueError(f"Forbidden SQL keyword used as {role} identifier: {cleaned!r}")
     return cleaned
 
@@ -116,22 +116,33 @@ def validate_qualified_sql_identifier(value: str, role: str = "asset") -> str:
     return ".".join(validated_parts)
 
 
-def _strip_string_literals_and_check_quotes(sql_fragment: str, role: str) -> str:
-    """Validate balanced single quotes and mask string literals before keyword scanning."""
-    in_quote = False
+def _mask_quoted_sql_segments(sql_fragment: str, role: str) -> str:
+    """Validate balanced quotes and mask quoted literals/identifiers before keyword scanning."""
+    out: list[str] = []
     idx = 0
     length = len(sql_fragment)
     while idx < length:
         ch = sql_fragment[idx]
-        if ch == "'":
-            if in_quote and idx + 1 < length and sql_fragment[idx + 1] == "'":
-                idx += 2
-                continue
-            in_quote = not in_quote
+        if ch in {"'", '"', "`"}:
+            quote = ch
+            idx += 1
+            closed = False
+            while idx < length:
+                if sql_fragment[idx] == quote:
+                    if idx + 1 < length and sql_fragment[idx + 1] == quote:
+                        idx += 2
+                        continue
+                    closed = True
+                    idx += 1
+                    break
+                idx += 1
+            if not closed:
+                raise ValueError(f"Unbalanced quote ({quote}) in {role}")
+            out.append(" ")
+            continue
+        out.append(ch)
         idx += 1
-    if in_quote:
-        raise ValueError(f"Unbalanced single quote in {role}")
-    return _SINGLE_QUOTED_LITERAL_RE.sub("''", sql_fragment)
+    return "".join(out)
 
 
 def _check_balanced_parens(text: str, role: str) -> None:
@@ -158,7 +169,7 @@ def validate_slice_predicate(value: str | None) -> str | None:
         return None
     if "\x00" in cleaned or ";" in cleaned or "--" in cleaned or "/*" in cleaned or "*/" in cleaned:
         raise ValueError("slice_predicate contains forbidden SQL delimiter or comment token")
-    masked = _strip_string_literals_and_check_quotes(cleaned, "slice_predicate")
+    masked = _mask_quoted_sql_segments(cleaned, "slice_predicate")
     _check_balanced_parens(masked, "slice_predicate")
     match = _FORBIDDEN_PREDICATE_KEYWORD_RE.search(masked)
     if match is not None:
@@ -184,7 +195,7 @@ def assert_readonly_select_sql(sql: str) -> str:
             "Read-only SQL guard only permits SELECT or WITH ... SELECT statements"
         )
     try:
-        masked = _strip_string_literals_and_check_quotes(cleaned, "SQL statement")
+        masked = _mask_quoted_sql_segments(cleaned, "SQL statement")
         _check_balanced_parens(masked, "SQL statement")
     except ValueError as exc:
         raise ValidationError(str(exc)) from exc
@@ -384,20 +395,39 @@ class ControlTotalExpectation(VerificationModel):
                 )
 
         mt = self.metric_type
-        if mt is ControlTotalMetricType.ROW_COUNT:
-            if any(
-                (
-                    self.column,
-                    self.key_columns,
-                    self.terms,
-                    self.reference_asset,
-                    self.reference_key_columns,
-                    self.numerator_column,
-                    self.denominator_column,
-                )
-            ):
-                raise ValueError("ROW_COUNT does not accept column/key/term/reference_asset fields")
-        elif mt in {
+        allowed_fields: dict[ControlTotalMetricType, frozenset[str]] = {
+            ControlTotalMetricType.ROW_COUNT: frozenset(),
+            ControlTotalMetricType.NON_NULL_COUNT: frozenset({"column"}),
+            ControlTotalMetricType.SUM_AGGREGATE: frozenset({"column"}),
+            ControlTotalMetricType.DISTINCT_KEY_COUNT: frozenset({"key_columns"}),
+            ControlTotalMetricType.CONSERVATION_SUM: frozenset({"terms"}),
+            ControlTotalMetricType.ORPHAN_KEY_COUNT: frozenset(
+                {"key_columns", "reference_asset", "reference_key_columns"}
+            ),
+            ControlTotalMetricType.RATIO_AGGREGATE: frozenset(
+                {"numerator_column", "denominator_column"}
+            ),
+        }
+        metric_field_values: dict[str, Any] = {
+            "column": self.column,
+            "key_columns": self.key_columns,
+            "terms": self.terms,
+            "reference_asset": self.reference_asset,
+            "reference_key_columns": self.reference_key_columns,
+            "numerator_column": self.numerator_column,
+            "denominator_column": self.denominator_column,
+        }
+        disallowed = sorted(
+            name
+            for name, val in metric_field_values.items()
+            if val and name not in allowed_fields[mt]
+        )
+        if disallowed:
+            raise ValueError(
+                f"{mt.value} does not accept extraneous field(s): {', '.join(disallowed)}"
+            )
+
+        if mt in {
             ControlTotalMetricType.NON_NULL_COUNT,
             ControlTotalMetricType.SUM_AGGREGATE,
         }:
@@ -410,6 +440,10 @@ class ControlTotalExpectation(VerificationModel):
             if not self.terms:
                 raise ValueError("CONSERVATION_SUM requires non-empty 'terms'")
         elif mt is ControlTotalMetricType.ORPHAN_KEY_COUNT:
+            if self.reference_source is not None:
+                raise ValueError(
+                    "ORPHAN_KEY_COUNT does not support reference_source; use expected_value (e.g. 0.0)"
+                )
             if not self.key_columns:
                 raise ValueError("ORPHAN_KEY_COUNT requires non-empty 'key_columns'")
             if not self.reference_asset:
@@ -424,6 +458,38 @@ class ControlTotalExpectation(VerificationModel):
             if not self.numerator_column or not self.denominator_column:
                 raise ValueError(
                     "RATIO_AGGREGATE requires both 'numerator_column' and 'denominator_column'"
+                )
+
+        if self.reference_source is not None:
+            ref = self.reference_source
+            ref_mt = ref.metric_type or mt
+            if ref_mt is ControlTotalMetricType.ORPHAN_KEY_COUNT:
+                raise ValueError(
+                    "reference_source cannot evaluate ORPHAN_KEY_COUNT as a baseline query"
+                )
+            if ref_mt in {
+                ControlTotalMetricType.NON_NULL_COUNT,
+                ControlTotalMetricType.SUM_AGGREGATE,
+            } and not (ref.column or self.column):
+                raise ValueError(f"reference_source with {ref_mt.value} requires 'column'")
+            if ref_mt is ControlTotalMetricType.DISTINCT_KEY_COUNT and not (
+                ref.key_columns or self.key_columns
+            ):
+                raise ValueError(
+                    "reference_source with DISTINCT_KEY_COUNT requires 'key_columns'"
+                )
+            if ref_mt is ControlTotalMetricType.CONSERVATION_SUM and not (
+                ref.terms or self.terms
+            ):
+                raise ValueError(
+                    "reference_source with CONSERVATION_SUM requires 'terms'"
+                )
+            if ref_mt is ControlTotalMetricType.RATIO_AGGREGATE and not (
+                (ref.numerator_column or self.numerator_column)
+                and (ref.denominator_column or self.denominator_column)
+            ):
+                raise ValueError(
+                    "reference_source with RATIO_AGGREGATE requires 'numerator_column' and 'denominator_column'"
                 )
         return self
 
@@ -604,11 +670,17 @@ def load_control_totals_snapshot(path: str | Path) -> ControlTotalSnapshot:
         ) from exc
 
     try:
-        return ControlTotalSnapshot.model_validate_json(raw_text)
+        snapshot = ControlTotalSnapshot.model_validate_json(raw_text)
     except PydanticValidationError as exc:
         raise ValidationError(
             f"Invalid control-totals snapshot '{file_path}': {exc}"
         ) from exc
+
+    if snapshot.snapshot_digest is None:
+        raise ValidationError(
+            f"Pinned control-totals snapshot '{file_path}' must include a verified 'snapshot_digest'"
+        )
+    return snapshot
 
 
 def _quote_sql_part(part: str, quote_char: str) -> str:
@@ -707,10 +779,17 @@ def build_control_total_select_sql(
             f"({repr(float(term.coefficient))} * COALESCE(CAST({_quote_column(term.column, quote_char)} AS DOUBLE), 0.0))"
             for term in terms
         ]
+        count_parts = [
+            f"COUNT({_quote_column(term.column, quote_char)})"
+            for term in terms
+        ]
         sum_expr = " + ".join(expr_parts)
+        non_null_guard = " + ".join(count_parts)
         sql = (
-            f"SELECT CAST(SUM({sum_expr}) AS DOUBLE) "  # noqa: S608
-            f"FROM {quoted_asset}{where_clause}"
+            "SELECT CASE "  # noqa: S608
+            f"WHEN ({non_null_guard}) = 0 THEN NULL "
+            f"ELSE CAST(SUM({sum_expr}) AS DOUBLE) "
+            f"END FROM {quoted_asset}{where_clause}"
         )
     elif metric_type is ControlTotalMetricType.ORPHAN_KEY_COUNT:
         if for_reference:

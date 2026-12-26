@@ -63,6 +63,7 @@ from semapact.verification.registry import (
 from semapact.verification.source_recon import (
     ControlTotalsMetricReader,
     MetricObservation,
+    SQLControlTotalsReaderBase,
     UnsupportedMetricError,
     evaluate_control_totals,
 )
@@ -102,6 +103,7 @@ __all__ = [
     "MetricObservation",
     "RawCheckOutcome",
     "ReferenceSourceSpec",
+    "SQLControlTotalsReaderBase",
     "TieredCheckExecutor",
     "UnsupportedMetricError",
     "assert_readonly_select_sql",

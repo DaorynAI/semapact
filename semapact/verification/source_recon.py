@@ -1,8 +1,8 @@
 """Pure domain read-only source-recon control-totals evaluation engine.
 
-Decoupled from all runtime/database drivers via ``ControlTotalsMetricReader``.
-Enforces:
-- Cross-contract and cross-slice anti-replay binding checks.
+Decoupled from all runtime/database drivers via ``ControlTotalsMetricReader`` and
+``SQLControlTotalsReaderBase``. Enforces:
+- Cross-contract, cross-slice, and signed-snapshot anti-replay binding checks.
 - Fail-closed mandatory policy (unsupported driver/metric -> BLOCK + UNSUPPORTED_MANDATORY_CHECK).
 - Aggregate-only scalar evidence routed through ``semapact.verification.redaction`` (zero raw rows).
 - Deterministic FeedbackPointers for external agent repair and stable SHA-256 fingerprints.
@@ -10,17 +10,24 @@ Enforces:
 
 from __future__ import annotations
 
+import contextlib
+import hashlib
 import math
-from typing import Any, Protocol, runtime_checkable
+from abc import ABC, abstractmethod
+from collections.abc import Iterator
+from typing import Any, Literal, Protocol, runtime_checkable
 
 from pydantic import Field, field_validator
 
+from semapact.exceptions import ValidationError
+from semapact.utils.deterministic import canonical_compact_json
 from semapact.verification.control_totals import (
     ComparisonMode,
     ControlTotalExpectation,
     ControlTotalMetricType,
     ControlTotalsContract,
     ControlTotalSnapshot,
+    build_control_total_select_sql,
 )
 from semapact.verification.models import (
     CheckFailureClass,
@@ -83,6 +90,102 @@ class ControlTotalsMetricReader(Protocol):
         ...
 
 
+class SQLControlTotalsReaderBase(ABC):
+    """Shared SQL query-building and observation-fingerprinting base for SQL metric readers.
+
+    Eliminates duplicate SQL generation and fingerprint logic across DuckDB and Databricks
+    adapters while keeping driver execution strictly isolated in subclasses.
+    """
+
+    driver_name: str
+    quote_char: Literal['"', "`"]
+    supported_metrics: frozenset[ControlTotalMetricType] = frozenset(
+        ControlTotalMetricType
+    )
+
+    @contextlib.contextmanager
+    def batch_session(self) -> Iterator[None]:
+        """Optional per-evaluation session hook for single-snapshot connection reuse."""
+        yield
+
+    @abstractmethod
+    def execute_readonly_scalar(self, sql: str) -> float | None:
+        """Execute one validated read-only SELECT statement and return a single scalar value."""
+
+    def read_target_metric(
+        self,
+        contract: ControlTotalsContract,
+        expectation: ControlTotalExpectation,
+    ) -> MetricObservation:
+        sql = build_control_total_select_sql(
+            contract,
+            expectation,
+            quote_char=self.quote_char,
+            for_reference=False,
+        )
+        asset = expectation.target_asset or contract.target_asset
+        return self._execute_metric(
+            sql=sql,
+            asset=asset,
+            metric_type=expectation.metric_type,
+            query_role="target",
+        )
+
+    def read_reference_metric(
+        self,
+        contract: ControlTotalsContract,
+        expectation: ControlTotalExpectation,
+    ) -> MetricObservation:
+        if expectation.reference_source is None:
+            raise ValidationError(
+                f"Expectation '{expectation.expectation_id}' does not define reference_source"
+            )
+        sql = build_control_total_select_sql(
+            contract,
+            expectation,
+            quote_char=self.quote_char,
+            for_reference=True,
+        )
+        metric_type = expectation.reference_source.metric_type or expectation.metric_type
+        return self._execute_metric(
+            sql=sql,
+            asset=expectation.reference_source.asset,
+            metric_type=metric_type,
+            query_role="reference",
+        )
+
+    def _execute_metric(
+        self,
+        *,
+        sql: str,
+        asset: str,
+        metric_type: ControlTotalMetricType,
+        query_role: str,
+    ) -> MetricObservation:
+        value = self.execute_readonly_scalar(sql)
+        fingerprint_payload = {
+            "driver": self.driver_name,
+            "query_role": query_role,
+            "asset": asset,
+            "metric_type": metric_type.value,
+            "sql_sha256": hashlib.sha256(sql.encode("utf-8")).hexdigest(),
+            "value": value if (value is not None and math.isfinite(value)) else repr(value),
+        }
+        digest = hashlib.sha256(
+            canonical_compact_json(fingerprint_payload).encode("utf-8")
+        ).hexdigest()
+        return MetricObservation(
+            value=value,
+            observation_fingerprint=f"sha256:{digest}",
+            driver_name=self.driver_name,
+            metadata={
+                "asset": asset,
+                "query_role": query_role,
+                "metric_type": metric_type.value,
+            },
+        )
+
+
 def evaluate_control_totals(
     *,
     control_totals: ControlTotalsContract | None,
@@ -93,44 +196,142 @@ def evaluate_control_totals(
 ) -> RawCheckOutcome:
     """Evaluate a Public Control-Totals contract against a read-only metric reader."""
     if control_totals is None:
-        if mandatory:
-            return RawCheckOutcome(
-                outcome=CheckOutcome.BLOCK,
-                failure_class=CheckFailureClass.ENVIRONMENT_PRECONDITION,
-                summary="Mandatory source.recon check is missing its Public Control-Totals contract.",
-                pointers=(
-                    FeedbackPointer(
-                        location="source.recon",
-                        rule_id="CONTROL_TOTALS_CONTRACT_MISSING",
-                        hint="Supply a trusted --control-totals contract for mandatory source.recon.",
-                    ),
-                ),
-                reason_codes=("CONTROL_TOTALS_CONTRACT_MISSING",),
-                evidence={"mandatory": True},
-            )
-        return RawCheckOutcome(
-            outcome=CheckOutcome.INDETERMINATE,
-            failure_class=CheckFailureClass.ENVIRONMENT_PRECONDITION,
-            summary="No Public Control-Totals contract configured for source.recon; refusing silent PASS.",
-            reason_codes=("CONTROL_TOTALS_NOT_CONFIGURED",),
-            evidence={"mandatory": False},
-        )
+        return _missing_contract_outcome(mandatory=mandatory)
 
-    contract_digest = control_totals.contract_digest()
     base_evidence: dict[str, Any] = {
         "contract_id": control_totals.contract_id,
-        "contract_digest": contract_digest,
+        "contract_digest": control_totals.contract_digest(),
         "target_asset": control_totals.target_asset,
         "data_slice": control_totals.data_slice,
         "mandatory": mandatory,
         "driver_name": reader.driver_name if reader is not None else None,
-        "snapshot_digest": snapshot.compute_snapshot_digest() if snapshot is not None else None,
+        "snapshot_digest": snapshot.snapshot_digest if snapshot is not None else None,
         "expectation_count": len(control_totals.expectations),
     }
 
-    # 1. Cross-contract and cross-slice anti-replay binding verification
+    binding_failure = _validate_bindings(
+        control_totals=control_totals,
+        input_bindings=input_bindings,
+        snapshot=snapshot,
+        base_evidence=base_evidence,
+    )
+    if binding_failure is not None:
+        return binding_failure
+
+    driver_failure = _validate_driver_support(
+        control_totals=control_totals,
+        reader=reader,
+        mandatory=mandatory,
+        base_evidence=base_evidence,
+    )
+    if driver_failure is not None:
+        return driver_failure
+
+    if reader is None:  # pragma: no cover - guarded by _validate_driver_support
+        return _missing_contract_outcome(mandatory=mandatory)
+
+    expectation_records: list[dict[str, Any]] = []
+    failure_pointers: list[FeedbackPointer] = []
+    reason_codes: set[str] = set()
+    passed_count = 0
+
+    batch_cm = (
+        reader.batch_session()
+        if isinstance(reader, SQLControlTotalsReaderBase)
+        else contextlib.nullcontext()
+    )
+    with batch_cm:
+        for exp in control_totals.expectations:
+            outcome_or_tuple = _evaluate_expectation(
+                control_totals=control_totals,
+                exp=exp,
+                reader=reader,
+                snapshot=snapshot,
+                mandatory=mandatory,
+                base_evidence=base_evidence,
+            )
+            if isinstance(outcome_or_tuple, RawCheckOutcome):
+                return outcome_or_tuple
+
+            record, pointer, exp_reasons, passed = outcome_or_tuple
+            expectation_records.append(record)
+            if passed:
+                passed_count += 1
+            else:
+                reason_codes.update(exp_reasons)
+                if pointer is not None:
+                    failure_pointers.append(pointer)
+
+    failed_count = len(control_totals.expectations) - passed_count
+    evidence: dict[str, Any] = {
+        **base_evidence,
+        "passed_count": passed_count,
+        "failed_count": failed_count,
+        "expectations": expectation_records,
+    }
+
+    if failed_count > 0:
+        return RawCheckOutcome(
+            outcome=CheckOutcome.FAIL,
+            failure_class=CheckFailureClass.CONTROL_TOTALS_MISMATCH,
+            summary=(
+                f"Control-totals reconciliation failed on {failed_count} of "
+                f"{len(control_totals.expectations)} expectation(s) for slice '{control_totals.data_slice}'."
+            ),
+            pointers=tuple(failure_pointers),
+            reason_codes=tuple(sorted(reason_codes)),
+            evidence=evidence,
+        )
+
+    return RawCheckOutcome(
+        outcome=CheckOutcome.PASS,
+        failure_class=CheckFailureClass.NONE,
+        summary=(
+            f"All {passed_count} control-total expectation(s) passed on "
+            f"'{control_totals.target_asset}' (slice '{control_totals.data_slice}')."
+        ),
+        evidence=evidence,
+    )
+
+
+def _missing_contract_outcome(*, mandatory: bool) -> RawCheckOutcome:
+    if mandatory:
+        return RawCheckOutcome(
+            outcome=CheckOutcome.BLOCK,
+            failure_class=CheckFailureClass.ENVIRONMENT_PRECONDITION,
+            summary="Mandatory source.recon check is missing its Public Control-Totals contract.",
+            pointers=(
+                FeedbackPointer(
+                    location="source.recon",
+                    rule_id="CONTROL_TOTALS_CONTRACT_MISSING",
+                    hint="Supply a trusted --control-totals contract for mandatory source.recon.",
+                ),
+            ),
+            reason_codes=("CONTROL_TOTALS_CONTRACT_MISSING",),
+            evidence={"mandatory": True},
+        )
+    return RawCheckOutcome(
+        outcome=CheckOutcome.INDETERMINATE,
+        failure_class=CheckFailureClass.ENVIRONMENT_PRECONDITION,
+        summary="No Public Control-Totals contract configured for source.recon; refusing silent PASS.",
+        reason_codes=("CONTROL_TOTALS_NOT_CONFIGURED",),
+        evidence={"mandatory": False},
+    )
+
+
+def _validate_bindings(
+    *,
+    control_totals: ControlTotalsContract,
+    input_bindings: CheckInputBinding,
+    snapshot: ControlTotalSnapshot | None,
+    base_evidence: dict[str, Any],
+) -> RawCheckOutcome | None:
+    """Enforce cross-contract, cross-slice, and verified-snapshot anti-replay bindings."""
     binding_pointers: list[FeedbackPointer] = []
+    reason_codes: set[str] = set()
+
     if control_totals.contract_id != input_bindings.contract_id:
+        reason_codes.add("CONTROL_TOTALS_BINDING_MISMATCH")
         binding_pointers.append(
             FeedbackPointer(
                 location="input_bindings.contract_id",
@@ -145,6 +346,7 @@ def evaluate_control_totals(
         input_bindings.data_slice is not None
         and control_totals.data_slice != input_bindings.data_slice
     ):
+        reason_codes.add("CONTROL_TOTALS_BINDING_MISMATCH")
         binding_pointers.append(
             FeedbackPointer(
                 location="input_bindings.data_slice",
@@ -156,9 +358,19 @@ def evaluate_control_totals(
             )
         )
     if snapshot is not None:
+        if snapshot.snapshot_digest is None:
+            reason_codes.add("CONTROL_TOTALS_SNAPSHOT_DIGEST_MISSING")
+            binding_pointers.append(
+                FeedbackPointer(
+                    location="snapshot.snapshot_digest",
+                    rule_id="CONTROL_TOTALS_SNAPSHOT_DIGEST_MISSING",
+                    hint="Pinned snapshot must include a verified snapshot_digest (call with_computed_digest).",
+                )
+            )
         if snapshot.contract_id != input_bindings.contract_id or (
             snapshot.contract_id != control_totals.contract_id
         ):
+            reason_codes.add("CONTROL_TOTALS_BINDING_MISMATCH")
             binding_pointers.append(
                 FeedbackPointer(
                     location="snapshot.contract_id",
@@ -170,6 +382,7 @@ def evaluate_control_totals(
                 )
             )
         if snapshot.data_slice != control_totals.data_slice:
+            reason_codes.add("CONTROL_TOTALS_BINDING_MISMATCH")
             binding_pointers.append(
                 FeedbackPointer(
                     location="snapshot.data_slice",
@@ -180,29 +393,27 @@ def evaluate_control_totals(
                     ),
                 )
             )
-        if (
-            snapshot.snapshot_digest is not None
-            and snapshot.snapshot_digest != snapshot.compute_snapshot_digest()
-        ):
-            binding_pointers.append(
-                FeedbackPointer(
-                    location="snapshot.snapshot_digest",
-                    rule_id="CONTROL_TOTALS_SNAPSHOT_DIGEST_MISMATCH",
-                    hint="Pinned snapshot digest failed canonical integrity verification.",
-                )
-            )
 
-    if binding_pointers:
-        return RawCheckOutcome(
-            outcome=CheckOutcome.BLOCK,
-            failure_class=CheckFailureClass.CONTROL_TOTALS_MISMATCH,
-            summary="Control-totals provenance does not match exact CheckInputBinding or data_slice.",
-            pointers=tuple(binding_pointers),
-            reason_codes=("CONTROL_TOTALS_BINDING_MISMATCH",),
-            evidence=base_evidence,
-        )
+    if not binding_pointers:
+        return None
+    return RawCheckOutcome(
+        outcome=CheckOutcome.BLOCK,
+        failure_class=CheckFailureClass.CONTROL_TOTALS_MISMATCH,
+        summary="Control-totals provenance does not match exact CheckInputBinding, data_slice, or digest integrity.",
+        pointers=tuple(binding_pointers),
+        reason_codes=tuple(sorted(reason_codes)),
+        evidence=base_evidence,
+    )
 
-    # 2. Fail-closed runtime driver capability check
+
+def _validate_driver_support(
+    *,
+    control_totals: ControlTotalsContract,
+    reader: ControlTotalsMetricReader | None,
+    mandatory: bool,
+    base_evidence: dict[str, Any],
+) -> RawCheckOutcome | None:
+    """Fail closed when reader is absent or lacks required metric support."""
     if reader is None:
         if mandatory:
             return RawCheckOutcome(
@@ -239,108 +450,73 @@ def evaluate_control_totals(
         for exp, metric in required_metrics
         if metric not in reader.supported_metrics
     ]
-    if unsupported:
-        pointers = tuple(
-            FeedbackPointer(
-                location=f"{exp.target_asset or control_totals.target_asset}.{exp.expectation_id}",
-                rule_id="SOURCE_RECON_METRIC_UNSUPPORTED",
-                hint=f"Driver '{reader.driver_name}' does not support metric '{metric.value}'.",
-            )
-            for exp, metric in unsupported
+    if not unsupported:
+        return None
+
+    pointers = tuple(
+        FeedbackPointer(
+            location=f"{exp.target_asset or control_totals.target_asset}.{exp.expectation_id}",
+            rule_id="SOURCE_RECON_METRIC_UNSUPPORTED",
+            hint=f"Driver '{reader.driver_name}' does not support metric '{metric.value}'.",
         )
+        for exp, metric in unsupported
+    )
+    return RawCheckOutcome(
+        outcome=CheckOutcome.BLOCK if mandatory else CheckOutcome.INDETERMINATE,
+        failure_class=CheckFailureClass.UNSUPPORTED_MANDATORY_CHECK,
+        summary=(
+            f"Driver '{reader.driver_name}' does not support {len(unsupported)} "
+            f"required control-total metric(s)."
+        ),
+        pointers=pointers,
+        reason_codes=("SOURCE_RECON_METRIC_UNSUPPORTED",),
+        evidence={
+            **base_evidence,
+            "unsupported_metrics": sorted({m.value for _, m in unsupported}),
+        },
+    )
+
+
+def _resolve_baseline(
+    *,
+    control_totals: ControlTotalsContract,
+    exp: ControlTotalExpectation,
+    location: str,
+    reader: ControlTotalsMetricReader,
+    snapshot: ControlTotalSnapshot | None,
+    mandatory: bool,
+    base_evidence: dict[str, Any],
+) -> tuple[str, float | None, str | None] | RawCheckOutcome:
+    """Resolve one authoritative baseline scalar from inline, pinned snapshot, or reference asset."""
+    in_snapshot = snapshot is not None and exp.expectation_id in snapshot.totals
+    if (exp.expected_value is not None and in_snapshot) or (
+        exp.reference_source is not None and in_snapshot
+    ):
         return RawCheckOutcome(
-            outcome=CheckOutcome.BLOCK if mandatory else CheckOutcome.INDETERMINATE,
-            failure_class=CheckFailureClass.UNSUPPORTED_MANDATORY_CHECK,
+            outcome=CheckOutcome.BLOCK,
+            failure_class=CheckFailureClass.CONTROL_TOTALS_MISMATCH,
             summary=(
-                f"Driver '{reader.driver_name}' does not support {len(unsupported)} "
-                f"required control-total metric(s)."
+                f"Ambiguous baseline for expectation '{exp.expectation_id}': "
+                "both contract and snapshot define a baseline."
             ),
-            pointers=pointers,
-            reason_codes=("SOURCE_RECON_METRIC_UNSUPPORTED",),
-            evidence={
-                **base_evidence,
-                "unsupported_metrics": sorted({m.value for _, m in unsupported}),
-            },
+            pointers=(
+                FeedbackPointer(
+                    location=location,
+                    rule_id="CONTROL_TOTALS_AMBIGUOUS_BASELINE",
+                    hint="Specify baseline via inline expected_value, reference_source, OR snapshot — not multiple.",
+                ),
+            ),
+            reason_codes=("CONTROL_TOTALS_AMBIGUOUS_BASELINE",),
+            evidence=base_evidence,
         )
 
-    # 3. Evaluate each expectation in deterministic order
-    expectation_records: list[dict[str, Any]] = []
-    failure_pointers: list[FeedbackPointer] = []
-    reason_codes: set[str] = set()
-    passed_count = 0
-
-    for exp in control_totals.expectations:
-        asset = exp.target_asset or control_totals.target_asset
-        location = f"{asset}.{exp.expectation_id}"
-
-        # Resolve baseline expected value from exactly one trusted source
-        in_snapshot = snapshot is not None and exp.expectation_id in snapshot.totals
-        if (exp.expected_value is not None and in_snapshot) or (
-            exp.reference_source is not None and in_snapshot
-        ):
-            return RawCheckOutcome(
-                outcome=CheckOutcome.BLOCK,
-                failure_class=CheckFailureClass.CONTROL_TOTALS_MISMATCH,
-                summary=f"Ambiguous baseline for expectation '{exp.expectation_id}': both contract and snapshot define a baseline.",
-                pointers=(
-                    FeedbackPointer(
-                        location=location,
-                        rule_id="CONTROL_TOTALS_AMBIGUOUS_BASELINE",
-                        hint="Specify baseline via inline expected_value, reference_source, OR snapshot — not multiple.",
-                    ),
-                ),
-                reason_codes=("CONTROL_TOTALS_AMBIGUOUS_BASELINE",),
-                evidence=base_evidence,
-            )
-
-        baseline_source: str
-        expected_val: float | None = None
-        reference_fingerprint: str | None = None
-
-        if exp.expected_value is not None:
-            baseline_source = "inline"
-            expected_val = exp.expected_value
-        elif in_snapshot and snapshot is not None:
-            baseline_source = "pinned_snapshot"
-            expected_val = snapshot.totals[exp.expectation_id]
-        elif exp.reference_source is not None:
-            baseline_source = "reference_asset"
-            try:
-                ref_obs = reader.read_reference_metric(control_totals, exp)
-            except UnsupportedMetricError as exc:
-                return _unsupported_metric_outcome(
-                    mandatory=mandatory,
-                    location=location,
-                    exc=exc,
-                    evidence=base_evidence,
-                )
-            except Exception as exc:
-                return _reader_error_outcome(
-                    location=location,
-                    stage="reference",
-                    exc=exc,
-                    evidence=base_evidence,
-                )
-            expected_val = ref_obs.value
-            reference_fingerprint = ref_obs.observation_fingerprint
-        else:
-            return RawCheckOutcome(
-                outcome=CheckOutcome.BLOCK,
-                failure_class=CheckFailureClass.CONTROL_TOTALS_MISMATCH,
-                summary=f"Missing baseline value for expectation '{exp.expectation_id}'.",
-                pointers=(
-                    FeedbackPointer(
-                        location=location,
-                        rule_id="CONTROL_TOTALS_BASELINE_MISSING",
-                        hint="Provide expected_value, reference_source, or a pinned snapshot entry for this expectation.",
-                    ),
-                ),
-                reason_codes=("CONTROL_TOTALS_BASELINE_MISSING",),
-                evidence=base_evidence,
-            )
-
+    if exp.expected_value is not None:
+        return ("inline", exp.expected_value, None)
+    if in_snapshot and snapshot is not None:
+        return ("pinned_snapshot", snapshot.totals[exp.expectation_id], None)
+    if exp.reference_source is not None:
         try:
-            target_obs = reader.read_target_metric(control_totals, exp)
+            ref_obs = reader.read_reference_metric(control_totals, exp)
         except UnsupportedMetricError as exc:
             return _unsupported_metric_outcome(
                 mandatory=mandatory,
@@ -351,129 +527,152 @@ def evaluate_control_totals(
         except Exception as exc:
             return _reader_error_outcome(
                 location=location,
-                stage="target",
+                stage="reference",
                 exc=exc,
                 evidence=base_evidence,
             )
-
-        observed_val = target_obs.value
-        tolerance_value = _resolve_tolerance_value(exp)
-
-        if (
-            expected_val is None
-            or observed_val is None
-            or not math.isfinite(expected_val)
-            or not math.isfinite(observed_val)
-        ):
-            reason_codes.add("CONTROL_TOTALS_NON_FINITE_OR_NULL")
-            reason_codes.add("CONTROL_TOTALS_MISMATCH")
-            failure_pointers.append(
-                FeedbackPointer(
-                    location=location,
-                    rule_id=f"CONTROL_TOTALS_{exp.metric_type.value}",
-                    hint=(
-                        f"Non-finite or NULL aggregate observed "
-                        f"(expected={_fmt_scalar(expected_val)}, observed={_fmt_scalar(observed_val)})."
-                    ),
-                )
-            )
-            expectation_records.append(
-                {
-                    "expectation_id": exp.expectation_id,
-                    "metric_type": exp.metric_type.value,
-                    "comparison": exp.comparison.value,
-                    "baseline_source": baseline_source,
-                    "expected_value": _json_safe_scalar(expected_val),
-                    "observed_value": _json_safe_scalar(observed_val),
-                    "abs_delta": None,
-                    "rel_delta": None,
-                    "tolerance": tolerance_value,
-                    "data_slice": control_totals.data_slice,
-                    "observation_fingerprint": target_obs.observation_fingerprint,
-                    "reference_fingerprint": reference_fingerprint,
-                    "passed": False,
-                }
-            )
-            continue
-
-        abs_delta = abs(observed_val - expected_val)
-        if expected_val == 0.0:
-            rel_delta: float | None = 0.0 if observed_val == 0.0 else None
-        else:
-            rel_delta = abs_delta / abs(expected_val)
-
-        passed = _compare_scalars(
-            expected=expected_val,
-            observed=observed_val,
-            abs_delta=abs_delta,
-            rel_delta=rel_delta,
-            exp=exp,
-        )
-        expectation_records.append(
-            {
-                "expectation_id": exp.expectation_id,
-                "metric_type": exp.metric_type.value,
-                "comparison": exp.comparison.value,
-                "baseline_source": baseline_source,
-                "expected_value": expected_val,
-                "observed_value": observed_val,
-                "abs_delta": abs_delta,
-                "rel_delta": rel_delta,
-                "tolerance": tolerance_value,
-                "data_slice": control_totals.data_slice,
-                "observation_fingerprint": target_obs.observation_fingerprint,
-                "reference_fingerprint": reference_fingerprint,
-                "passed": passed,
-            }
-        )
-
-        if passed:
-            passed_count += 1
-        else:
-            reason_codes.add("CONTROL_TOTALS_MISMATCH")
-            tol_part = f", tol={tolerance_value}" if tolerance_value is not None else ""
-            rel_part = f", rel_delta={rel_delta:.6g}" if rel_delta is not None else ""
-            failure_pointers.append(
-                FeedbackPointer(
-                    location=location,
-                    rule_id=f"CONTROL_TOTALS_{exp.metric_type.value}",
-                    hint=(
-                        f"expected={expected_val:.6g}, observed={observed_val:.6g}, "
-                        f"abs_delta={abs_delta:.6g}{rel_part} ({exp.comparison.value}{tol_part})"
-                    ),
-                )
-            )
-
-    failed_count = len(control_totals.expectations) - passed_count
-    evidence: dict[str, Any] = {
-        **base_evidence,
-        "passed_count": passed_count,
-        "failed_count": failed_count,
-        "expectations": expectation_records,
-    }
-
-    if failed_count > 0:
-        return RawCheckOutcome(
-            outcome=CheckOutcome.FAIL,
-            failure_class=CheckFailureClass.CONTROL_TOTALS_MISMATCH,
-            summary=(
-                f"Control-totals reconciliation failed on {failed_count} of "
-                f"{len(control_totals.expectations)} expectation(s) for slice '{control_totals.data_slice}'."
-            ),
-            pointers=tuple(failure_pointers),
-            reason_codes=tuple(sorted(reason_codes)),
-            evidence=evidence,
-        )
+        return ("reference_asset", ref_obs.value, ref_obs.observation_fingerprint)
 
     return RawCheckOutcome(
-        outcome=CheckOutcome.PASS,
-        failure_class=CheckFailureClass.NONE,
-        summary=(
-            f"All {passed_count} control-total expectation(s) passed on "
-            f"'{control_totals.target_asset}' (slice '{control_totals.data_slice}')."
+        outcome=CheckOutcome.BLOCK,
+        failure_class=CheckFailureClass.CONTROL_TOTALS_MISMATCH,
+        summary=f"Missing baseline value for expectation '{exp.expectation_id}'.",
+        pointers=(
+            FeedbackPointer(
+                location=location,
+                rule_id="CONTROL_TOTALS_BASELINE_MISSING",
+                hint="Provide expected_value, reference_source, or a pinned snapshot entry for this expectation.",
+            ),
         ),
-        evidence=evidence,
+        reason_codes=("CONTROL_TOTALS_BASELINE_MISSING",),
+        evidence=base_evidence,
     )
+
+
+def _evaluate_expectation(
+    *,
+    control_totals: ControlTotalsContract,
+    exp: ControlTotalExpectation,
+    reader: ControlTotalsMetricReader,
+    snapshot: ControlTotalSnapshot | None,
+    mandatory: bool,
+    base_evidence: dict[str, Any],
+) -> tuple[dict[str, Any], FeedbackPointer | None, set[str], bool] | RawCheckOutcome:
+    """Evaluate a single control-total expectation against its resolved baseline."""
+    asset = exp.target_asset or control_totals.target_asset
+    location = f"{asset}.{exp.expectation_id}"
+
+    baseline = _resolve_baseline(
+        control_totals=control_totals,
+        exp=exp,
+        location=location,
+        reader=reader,
+        snapshot=snapshot,
+        mandatory=mandatory,
+        base_evidence=base_evidence,
+    )
+    if isinstance(baseline, RawCheckOutcome):
+        return baseline
+    baseline_source, expected_val, reference_fingerprint = baseline
+
+    try:
+        target_obs = reader.read_target_metric(control_totals, exp)
+    except UnsupportedMetricError as exc:
+        return _unsupported_metric_outcome(
+            mandatory=mandatory,
+            location=location,
+            exc=exc,
+            evidence=base_evidence,
+        )
+    except Exception as exc:
+        return _reader_error_outcome(
+            location=location,
+            stage="target",
+            exc=exc,
+            evidence=base_evidence,
+        )
+
+    observed_val = target_obs.value
+    tolerance_value = _resolve_tolerance_value(exp)
+
+    if (
+        expected_val is None
+        or observed_val is None
+        or not math.isfinite(expected_val)
+        or not math.isfinite(observed_val)
+    ):
+        record = {
+            "expectation_id": exp.expectation_id,
+            "metric_type": exp.metric_type.value,
+            "comparison": exp.comparison.value,
+            "baseline_source": baseline_source,
+            "expected_value": _json_safe_scalar(expected_val),
+            "observed_value": _json_safe_scalar(observed_val),
+            "abs_delta": None,
+            "rel_delta": None,
+            "tolerance": tolerance_value,
+            "data_slice": control_totals.data_slice,
+            "observation_fingerprint": target_obs.observation_fingerprint,
+            "reference_fingerprint": reference_fingerprint,
+            "passed": False,
+        }
+        pointer = FeedbackPointer(
+            location=location,
+            rule_id=f"CONTROL_TOTALS_{exp.metric_type.value}",
+            hint=(
+                f"Non-finite or NULL aggregate observed "
+                f"(expected={_fmt_scalar(expected_val)}, observed={_fmt_scalar(observed_val)})."
+            ),
+        )
+        return (
+            record,
+            pointer,
+            {"CONTROL_TOTALS_NON_FINITE_OR_NULL", "CONTROL_TOTALS_MISMATCH"},
+            False,
+        )
+
+    abs_delta = abs(observed_val - expected_val)
+    if expected_val == 0.0:
+        rel_delta: float | None = 0.0 if observed_val == 0.0 else None
+    else:
+        rel_delta = abs_delta / abs(expected_val)
+
+    passed = _compare_scalars(
+        expected=expected_val,
+        observed=observed_val,
+        abs_delta=abs_delta,
+        rel_delta=rel_delta,
+        exp=exp,
+    )
+    record = {
+        "expectation_id": exp.expectation_id,
+        "metric_type": exp.metric_type.value,
+        "comparison": exp.comparison.value,
+        "baseline_source": baseline_source,
+        "expected_value": expected_val,
+        "observed_value": observed_val,
+        "abs_delta": abs_delta,
+        "rel_delta": rel_delta,
+        "tolerance": tolerance_value,
+        "data_slice": control_totals.data_slice,
+        "observation_fingerprint": target_obs.observation_fingerprint,
+        "reference_fingerprint": reference_fingerprint,
+        "passed": passed,
+    }
+    if passed:
+        return (record, None, set(), True)
+
+    tol_part = f", tol={tolerance_value}" if tolerance_value is not None else ""
+    rel_part = f", rel_delta={rel_delta:.6g}" if rel_delta is not None else ""
+    pointer = FeedbackPointer(
+        location=location,
+        rule_id=f"CONTROL_TOTALS_{exp.metric_type.value}",
+        hint=(
+            f"expected={expected_val:.6g}, observed={observed_val:.6g}, "
+            f"abs_delta={abs_delta:.6g}{rel_part} ({exp.comparison.value}{tol_part})"
+        ),
+    )
+    return (record, pointer, {"CONTROL_TOTALS_MISMATCH"}, False)
 
 
 def _resolve_tolerance_value(exp: ControlTotalExpectation) -> float | None:

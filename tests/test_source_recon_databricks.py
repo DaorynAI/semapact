@@ -54,6 +54,7 @@ class _MockStatementExecutionAPI:
         self._responses = list(responses)
         self.executed_statements: list[tuple[str, str]] = []
         self.polled_ids: list[str] = []
+        self.cancelled_ids: list[str] = []
 
     def execute_statement(
         self,
@@ -68,6 +69,9 @@ class _MockStatementExecutionAPI:
     def get_statement(self, statement_id: str) -> _StubResponse:
         self.polled_ids.append(statement_id)
         return self._responses.pop(0)
+
+    def cancel_statement(self, statement_id: str) -> None:
+        self.cancelled_ids.append(statement_id)
 
 
 class _MockWorkspaceClient:
@@ -235,3 +239,23 @@ def test_databricks_reader_rejects_multi_row_response_and_redacts_secrets_in_err
     assert raw.failure_class is CheckFailureClass.EXECUTION_ERROR
     assert "secret_token_abc123" not in raw.summary
     assert "dapi999988887777" not in raw.summary
+
+
+def test_databricks_reader_timeout_attempts_best_effort_cancel_statement() -> None:
+    client = _MockWorkspaceClient(
+        [
+            _StubResponse("stmt-slow", _StubStatus("PENDING")),
+            _StubResponse("stmt-slow", _StubStatus("RUNNING")),
+            _StubResponse("stmt-slow", _StubStatus("RUNNING")),
+        ]
+    )
+    reader = DatabricksControlTotalsReader(
+        client=client,
+        warehouse_id="wh-01",
+        poll_interval_seconds=0.0,
+        max_poll_attempts=2,
+    )
+    with pytest.raises(RuntimeError, match="did not reach terminal state"):
+        reader.execute_readonly_scalar("SELECT COUNT(*) FROM prod.silver.orders")
+
+    assert client.statement_execution.cancelled_ids == ["stmt-slow"]

@@ -594,5 +594,70 @@ def test_duckdb_t3_conservation_sum_handles_null_bdu_columns_and_fails_empty_sli
         assert empty_res.outcome is CheckOutcome.FAIL
         assert empty_res.failure_class is CheckFailureClass.CONTROL_TOTALS_MISMATCH
         assert empty_res.evidence["expectations"][0]["observed_value"] is None
+
+        # All-NULL corrupt table (non-empty rows where EVERY term column is NULL) must NOT False-PASS
+        con.execute(
+            """
+            CREATE TABLE bdu_all_null_corrupt (
+                interval_ts TIMESTAMP,
+                duid VARCHAR,
+                generated_mw DOUBLE,
+                discharge_mw DOUBLE,
+                charge_mw DOUBLE
+            );
+            INSERT INTO bdu_all_null_corrupt VALUES
+                (TIMESTAMP '2024-08-04 00:05:00', 'BDU1', NULL, NULL, NULL),
+                (TIMESTAMP '2024-08-04 00:10:00', 'BDU1', NULL, NULL, NULL);
+            """
+        )
+        corrupt_contract = ControlTotalsContract(
+            contract_id="aemo-dp",
+            target_asset="bdu_all_null_corrupt",
+            data_slice="2024-08-04",
+            expectations=clean_contract.expectations,
+        )
+        corrupt_res = evaluate_control_totals(
+            control_totals=corrupt_contract,
+            input_bindings=_binding(),
+            reader=reader,
+        )
+        assert corrupt_res.outcome is CheckOutcome.FAIL
+        assert corrupt_res.failure_class is CheckFailureClass.CONTROL_TOTALS_MISMATCH
+        assert corrupt_res.evidence["expectations"][0]["observed_value"] is None
     finally:
         con.close()
+
+
+def test_duckdb_file_reader_reuses_single_readonly_connection_per_batch(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Single-batch snapshot atomicity: file-backed DuckDB opens read_only=True ONCE across all expectations."""
+    import semapact.platforms.duckdb.control_totals as duckdb_ct_mod
+
+    db_file = tmp_path / "atomic_batch.duckdb"
+    setup_con = duckdb.connect(str(db_file))
+    try:
+        _seed_aemo_bronze_tables(setup_con)
+        _create_clean_views(setup_con)
+    finally:
+        setup_con.close()
+
+    open_calls = 0
+    orig_open = duckdb_ct_mod._open_readonly_duckdb
+
+    def _counting_open(path: Path):
+        nonlocal open_calls
+        open_calls += 1
+        return orig_open(path)
+
+    monkeypatch.setattr(duckdb_ct_mod, "_open_readonly_duckdb", _counting_open)
+
+    reader = DuckDBControlTotalsReader(duckdb_path=db_file)
+    res = evaluate_control_totals(
+        control_totals=_aemo_control_totals_contract(),
+        input_bindings=_binding(),
+        reader=reader,
+    )
+    assert res.outcome is CheckOutcome.PASS
+    assert open_calls == 1

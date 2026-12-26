@@ -2,32 +2,24 @@
 
 from __future__ import annotations
 
-import hashlib
-import math
+import contextlib
 import time
-from typing import Any
+from typing import Any, Literal
 
 from semapact.exceptions import ValidationError
 from semapact.platforms.databricks.client import create_databricks_workspace_client
-from semapact.utils.deterministic import canonical_compact_json
-from semapact.verification.control_totals import (
-    ControlTotalExpectation,
-    ControlTotalMetricType,
-    ControlTotalsContract,
-    assert_readonly_select_sql,
-    build_control_total_select_sql,
-)
+from semapact.verification.control_totals import assert_readonly_select_sql
 from semapact.verification.redaction import redact_text
-from semapact.verification.source_recon import MetricObservation
+from semapact.verification.source_recon import SQLControlTotalsReaderBase
 
 _TERMINAL_STATES = frozenset({"SUCCEEDED", "FAILED", "CANCELED", "CLOSED"})
 
 
-class DatabricksControlTotalsReader:
+class DatabricksControlTotalsReader(SQLControlTotalsReaderBase):
     """Read-only scalar aggregate reader backed by Databricks Statement Execution API."""
 
     driver_name: str = "databricks"
-    supported_metrics: frozenset[ControlTotalMetricType] = frozenset(ControlTotalMetricType)
+    quote_char: Literal['"', "`"] = "`"
 
     def __init__(
         self,
@@ -67,48 +59,6 @@ class DatabricksControlTotalsReader:
             )
         return self._client
 
-    def read_target_metric(
-        self,
-        contract: ControlTotalsContract,
-        expectation: ControlTotalExpectation,
-    ) -> MetricObservation:
-        sql = build_control_total_select_sql(
-            contract,
-            expectation,
-            quote_char="`",
-            for_reference=False,
-        )
-        asset = expectation.target_asset or contract.target_asset
-        return self._execute_metric(
-            sql=sql,
-            asset=asset,
-            metric_type=expectation.metric_type,
-            query_role="target",
-        )
-
-    def read_reference_metric(
-        self,
-        contract: ControlTotalsContract,
-        expectation: ControlTotalExpectation,
-    ) -> MetricObservation:
-        if expectation.reference_source is None:
-            raise ValidationError(
-                f"Expectation '{expectation.expectation_id}' does not define reference_source"
-            )
-        sql = build_control_total_select_sql(
-            contract,
-            expectation,
-            quote_char="`",
-            for_reference=True,
-        )
-        metric_type = expectation.reference_source.metric_type or expectation.metric_type
-        return self._execute_metric(
-            sql=sql,
-            asset=expectation.reference_source.asset,
-            metric_type=metric_type,
-            query_role="reference",
-        )
-
     def execute_readonly_scalar(self, sql: str) -> float | None:
         """Execute one validated read-only SELECT statement on Databricks SQL Warehouse."""
         safe_sql = assert_readonly_select_sql(sql)
@@ -128,6 +78,10 @@ class DatabricksControlTotalsReader:
                     "Databricks statement is non-terminal but returned no statement_id"
                 )
             if attempts >= self._max_poll_attempts:
+                cancel_fn = getattr(client.statement_execution, "cancel_statement", None)
+                if callable(cancel_fn):
+                    with contextlib.suppress(Exception):
+                        cancel_fn(statement_id)
                 raise RuntimeError(
                     f"Databricks statement did not reach terminal state: {statement_id}"
                 )
@@ -157,37 +111,6 @@ class DatabricksControlTotalsReader:
         if raw_val is None:
             return None
         return float(raw_val)
-
-    def _execute_metric(
-        self,
-        *,
-        sql: str,
-        asset: str,
-        metric_type: ControlTotalMetricType,
-        query_role: str,
-    ) -> MetricObservation:
-        value = self.execute_readonly_scalar(sql)
-        fingerprint_payload = {
-            "driver": self.driver_name,
-            "query_role": query_role,
-            "asset": asset,
-            "metric_type": metric_type.value,
-            "sql_sha256": hashlib.sha256(sql.encode("utf-8")).hexdigest(),
-            "value": value if (value is not None and math.isfinite(value)) else repr(value),
-        }
-        digest = hashlib.sha256(
-            canonical_compact_json(fingerprint_payload).encode("utf-8")
-        ).hexdigest()
-        return MetricObservation(
-            value=value,
-            observation_fingerprint=f"sha256:{digest}",
-            driver_name=self.driver_name,
-            metadata={
-                "asset": asset,
-                "query_role": query_role,
-                "metric_type": metric_type.value,
-            },
-        )
 
 
 def _statement_state(response: Any) -> str:

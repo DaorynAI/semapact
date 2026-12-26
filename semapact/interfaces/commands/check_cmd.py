@@ -152,28 +152,12 @@ def run_check_run(args: argparse.Namespace) -> CheckCommandResult:
         or (candidate_contract is not None and bool(str(candidate_contract.id or "").strip()))
         or bundle is not None
     )
-    control_totals_contract: ControlTotalsContract | None = None
-    if control_totals_path and (includes_source_recon or not has_other_contract_id_source):
-        try:
-            control_totals_contract = load_control_totals_contract(control_totals_path)
-        except Exception:
-            if not (includes_source_recon and has_other_contract_id_source):
-                raise
-            # Defer malformed control-totals load failure into L1_LOCAL_EXEC source.recon
-            # so VerificationService emits structured BLOCK JSON, short-circuits L2, and persists history.
-            control_totals_contract = None
-
-    control_totals_snapshot: ControlTotalSnapshot | None = None
-    if control_totals_snapshot_path and includes_source_recon:
-        try:
-            control_totals_snapshot = load_control_totals_snapshot(
-                control_totals_snapshot_path
-            )
-        except Exception:
-            if not (has_other_contract_id_source or control_totals_contract is not None):
-                raise
-            # Defer tampered/malformed snapshot load failure into L1_LOCAL_EXEC source.recon.
-            control_totals_snapshot = None
+    control_totals_contract, control_totals_snapshot = _load_source_recon_artifacts(
+        control_totals_path=control_totals_path,
+        control_totals_snapshot_path=control_totals_snapshot_path,
+        includes_source_recon=includes_source_recon,
+        has_other_contract_id_source=has_other_contract_id_source,
+    )
 
     base_contract = loader.load(base_path) if base_path else None
     main_contract = loader.load(main_base_path) if main_base_path else None
@@ -319,6 +303,35 @@ def run_check_run(args: argparse.Namespace) -> CheckCommandResult:
         output=rendered,
         outcome=outcome_from_check_batch(report.batch),
     )
+
+
+def _load_source_recon_artifacts(
+    *,
+    control_totals_path: str | None,
+    control_totals_snapshot_path: str | None,
+    includes_source_recon: bool,
+    has_other_contract_id_source: bool,
+) -> tuple[ControlTotalsContract | None, ControlTotalSnapshot | None]:
+    """Load optional control-totals artifacts, deferring parse errors into source.recon when possible."""
+    contract: ControlTotalsContract | None = None
+    if control_totals_path and (includes_source_recon or not has_other_contract_id_source):
+        try:
+            contract = load_control_totals_contract(control_totals_path)
+        except Exception:
+            if not (includes_source_recon and has_other_contract_id_source):
+                raise
+            contract = None
+
+    snapshot: ControlTotalSnapshot | None = None
+    if control_totals_snapshot_path and includes_source_recon:
+        try:
+            snapshot = load_control_totals_snapshot(control_totals_snapshot_path)
+        except Exception:
+            if not (has_other_contract_id_source or contract is not None):
+                raise
+            snapshot = None
+
+    return contract, snapshot
 
 
 def _resolve_contract_id(

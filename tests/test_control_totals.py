@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 from datetime import UTC, datetime
 from pathlib import Path
@@ -255,6 +256,63 @@ def test_control_totals_schema_rejects_malformed_and_invalid_inputs() -> None:
     with pytest.raises(PydanticValidationError):
         ConservationTerm(column="discharge_mw", coefficient=float("nan"))
 
+    # Extraneous / illegal metric-field combinations fail fast at schema validation time
+    with pytest.raises(PydanticValidationError):
+        ControlTotalExpectation(
+            expectation_id="orphan_with_ref_source",
+            metric_type=ControlTotalMetricType.ORPHAN_KEY_COUNT,
+            key_columns=("duid",),
+            reference_asset="dp_facilities",
+            comparison=ComparisonMode.MAX_THRESHOLD,
+            reference_source=ReferenceSourceSpec(asset="bronze_dispatchload"),
+        )
+    with pytest.raises(PydanticValidationError):
+        ControlTotalExpectation(
+            expectation_id="ref_sum_missing_column",
+            metric_type=ControlTotalMetricType.ROW_COUNT,
+            comparison=ComparisonMode.EXACT,
+            reference_source=ReferenceSourceSpec(
+                asset="bronze_dispatchload",
+                metric_type=ControlTotalMetricType.SUM_AGGREGATE,
+            ),
+        )
+    with pytest.raises(PydanticValidationError):
+        ControlTotalExpectation(
+            expectation_id="sum_with_extraneous_keys",
+            metric_type=ControlTotalMetricType.SUM_AGGREGATE,
+            column="generated_mw",
+            key_columns=("duid",),
+            comparison=ComparisonMode.EXACT,
+        )
+
+
+def test_control_totals_allows_quoted_business_column_names_load_export_import() -> None:
+    from semapact.verification import build_control_total_select_sql
+
+    contract = ControlTotalsContract(
+        contract_id="energy-trade",
+        target_asset="regional_flows",
+        data_slice="2024-08-04",
+        expectations=(
+            ControlTotalExpectation(
+                expectation_id="net_load_export_import",
+                metric_type=ControlTotalMetricType.CONSERVATION_SUM,
+                terms=(
+                    ConservationTerm(column="load", coefficient=1.0),
+                    ConservationTerm(column="export", coefficient=-1.0),
+                    ConservationTerm(column="import", coefficient=1.0),
+                ),
+                comparison=ComparisonMode.ABS_TOL,
+                abs_tol=1e-4,
+                expected_value=0.0,
+            ),
+        ),
+    )
+    duckdb_sql = build_control_total_select_sql(contract, contract.expectations[0], quote_char='"')
+    dbx_sql = build_control_total_select_sql(contract, contract.expectations[0], quote_char="`")
+    assert '"load"' in duckdb_sql and '"export"' in duckdb_sql and '"import"' in duckdb_sql
+    assert "`load`" in dbx_sql and "`export`" in dbx_sql and "`import`" in dbx_sql
+
 
 @pytest.mark.parametrize(
     "malicious_ident",
@@ -370,6 +428,33 @@ def test_control_total_snapshot_digest_verification_and_loader(tmp_path: Path) -
             totals={"row_count_total": 999.0},
             snapshot_digest=snap.snapshot_digest,
         )
+
+    # Stripping snapshot_digest from disk snapshot fails closed on load (anti-tamper bypass)
+    stripped = snap.model_dump(mode="json")
+    stripped.pop("snapshot_digest", None)
+    stripped_path = tmp_path / "stripped_snapshot.json"
+    stripped_path.write_text(json.dumps(stripped), encoding="utf-8")
+    with pytest.raises(ValidationError, match="snapshot_digest"):
+        load_control_totals_snapshot(stripped_path)
+
+    # Passing an unsigned in-memory snapshot to evaluate_control_totals also fails closed
+    unsigned_snap = ControlTotalSnapshot(
+        contract_id="aemo-dp",
+        data_slice="2024-08-01..2024-08-07",
+        captured_at=datetime(2024, 8, 8, 0, 0, tzinfo=UTC),
+        totals={"row_count_total": 10.0, "sum_generated_mw": 100.0},
+    )
+    res_unsigned = evaluate_control_totals(
+        control_totals=_sample_contract(),
+        input_bindings=_binding(),
+        reader=_StubMetricReader(
+            target_values={"row_count_total": 10.0, "sum_generated_mw": 100.0}
+        ),
+        snapshot=unsigned_snap,
+    )
+    assert res_unsigned.outcome is CheckOutcome.BLOCK
+    assert res_unsigned.failure_class is CheckFailureClass.CONTROL_TOTALS_MISMATCH
+    assert "CONTROL_TOTALS_SNAPSHOT_DIGEST_MISSING" in res_unsigned.reason_codes
 
 
 def test_evaluate_control_totals_blocks_cross_contract_and_cross_slice_replay() -> None:
