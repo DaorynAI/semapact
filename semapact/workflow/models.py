@@ -20,6 +20,7 @@ from pydantic import (
     model_validator,
 )
 
+from semapact.governance import GovernanceOperation
 from semapact.utils.deterministic import canonical_compact_json
 from semapact.verification.models import CHECK_ID_RE, SHA256_RE
 from semapact.versioning import normalize_semver
@@ -167,7 +168,7 @@ class GateStep(WorkflowModel):
     description: str
     checks: tuple[str, ...]
     allowed_actions: tuple[str, ...] = ()
-    required_operation: str | None = None
+    required_operation: GovernanceOperation | None = None
     on_pass: str
     on_fail: str
     on_block: str = TerminalState.BLOCKED.value
@@ -201,13 +202,6 @@ class GateStep(WorkflowModel):
             field_name="allowed_actions",
             require_non_empty=False,
         )
-
-    @field_validator("required_operation")
-    @classmethod
-    def _check_required_operation(cls, value: str | None) -> str | None:
-        if value is None:
-            return None
-        return _validate_non_empty_text(value, "required_operation")
 
     @field_validator("on_pass", "on_fail", "on_block")
     @classmethod

@@ -646,7 +646,7 @@ def _build_parser() -> argparse.ArgumentParser:
         )
         subparser.add_argument(
             "--repo-root",
-            default=".",
+            default=None,
             help="Git repository root used with --git-ref (default: current directory)",
         )
         subparser.add_argument(

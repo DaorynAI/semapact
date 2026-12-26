@@ -14,11 +14,15 @@ from semapact.workflow.models import (
     GateStep,
     TaskStep,
     TerminalState,
+    WaitStep,
     WorkflowDefinition,
     WorkflowLintIssue,
     WorkflowLintReport,
     WorkflowStep,
 )
+
+_NON_SUCCESS_EDGES: frozenset[str] = frozenset({"on_fail", "on_block", "on_timeout", "on_cancel"})
+_BLOCKING_OR_CANCEL_EDGES: frozenset[str] = frozenset({"on_block", "on_timeout", "on_cancel"})
 
 
 def lint_workflow(
@@ -41,6 +45,8 @@ def lint_workflow(
         )
 
     issues.extend(_check_route_targets(definition, valid_targets))
+    issues.extend(_check_failure_routes(definition))
+    issues.extend(_check_budget_consistency(definition))
     issues.extend(_check_reachability_and_completion(definition, step_map))
     issues.extend(_check_cycle_safety(definition, step_map))
 
@@ -79,6 +85,55 @@ def _check_route_targets(
     return issues
 
 
+def _check_failure_routes(definition: WorkflowDefinition) -> list[WorkflowLintIssue]:
+    """Fail closed if any failure, blocking, timeout, or cancel edge routes to COMPLETED."""
+    issues: list[WorkflowLintIssue] = []
+    completed = TerminalState.COMPLETED.value
+    for step in definition.steps:
+        for edge_name, target in step.routes():
+            if edge_name in _NON_SUCCESS_EDGES and target == completed:
+                issues.append(
+                    WorkflowLintIssue(
+                        code="INVALID_FAILURE_ROUTE",
+                        path=f"steps[{step.step_id}].{edge_name}",
+                        message=(
+                            f"Non-success route '{edge_name}' must not target terminal state '{completed}'."
+                        ),
+                    )
+                )
+    return issues
+
+
+def _check_budget_consistency(definition: WorkflowDefinition) -> list[WorkflowLintIssue]:
+    """Ensure local step retry/timeout budgets never exceed overall workflow budgets."""
+    issues: list[WorkflowLintIssue] = []
+    budgets = definition.budgets
+    for step in definition.steps:
+        if isinstance(step, TaskStep) and step.max_attempts > budgets.max_total_attempts:
+            issues.append(
+                WorkflowLintIssue(
+                    code="STEP_BUDGET_EXCEEDS_WORKFLOW_BUDGET",
+                    path=f"steps[{step.step_id}].max_attempts",
+                    message=(
+                        f"Task step max_attempts ({step.max_attempts}) exceeds "
+                        f"budgets.max_total_attempts ({budgets.max_total_attempts})."
+                    ),
+                )
+            )
+        elif isinstance(step, WaitStep) and step.timeout_seconds > budgets.max_wall_time_seconds:
+            issues.append(
+                WorkflowLintIssue(
+                    code="STEP_BUDGET_EXCEEDS_WORKFLOW_BUDGET",
+                    path=f"steps[{step.step_id}].timeout_seconds",
+                    message=(
+                        f"Wait step timeout_seconds ({step.timeout_seconds}) exceeds "
+                        f"budgets.max_wall_time_seconds ({budgets.max_wall_time_seconds})."
+                    ),
+                )
+            )
+    return issues
+
+
 def _check_reachability_and_completion(
     definition: WorkflowDefinition,
     step_map: dict[str, WorkflowStep],
@@ -86,20 +141,33 @@ def _check_reachability_and_completion(
     if definition.entry_step not in step_map:
         return []
 
-    visited_steps: set[str] = set()
-    reached_terminals: set[str] = set()
+    # 1. General reachability over all declared edges (for orphan step detection)
+    visited_steps: set[str] = {definition.entry_step}
     queue: deque[str] = deque([definition.entry_step])
-    visited_steps.add(definition.entry_step)
-
     while queue:
         current_id = queue.popleft()
-        step = step_map[current_id]
-        for _, target in step.routes():
-            if target in TERMINAL_STATES:
-                reached_terminals.add(target)
-            elif target in step_map and target not in visited_steps:
+        for _, target in step_map[current_id].routes():
+            if target in step_map and target not in visited_steps:
                 visited_steps.add(target)
                 queue.append(target)
+
+    # 2. Completion reachability strictly excluding blocking/timeout/cancel edges
+    #    and never counting a direct non-success edge targeting COMPLETED.
+    completed = TerminalState.COMPLETED.value
+    can_reach_completed = False
+    safe_visited: set[str] = {definition.entry_step}
+    safe_queue: deque[str] = deque([definition.entry_step])
+    while safe_queue:
+        current_id = safe_queue.popleft()
+        for edge_name, target in step_map[current_id].routes():
+            if edge_name in _BLOCKING_OR_CANCEL_EDGES:
+                continue
+            if target == completed:
+                if edge_name not in _NON_SUCCESS_EDGES:
+                    can_reach_completed = True
+            elif target in step_map and target not in safe_visited:
+                safe_visited.add(target)
+                safe_queue.append(target)
 
     issues: list[WorkflowLintIssue] = []
     for step_id in sorted(set(step_map.keys()) - visited_steps):
@@ -111,14 +179,14 @@ def _check_reachability_and_completion(
             )
         )
 
-    if TerminalState.COMPLETED.value not in reached_terminals:
+    if not can_reach_completed:
         issues.append(
             WorkflowLintIssue(
                 code="NO_PATH_TO_COMPLETED",
                 path="steps",
                 message=(
-                    f"No route path from entry_step '{definition.entry_step}' "
-                    f"can reach terminal state '{TerminalState.COMPLETED.value}'."
+                    f"No non-blocking route path from entry_step '{definition.entry_step}' "
+                    f"can reach terminal state '{completed}'."
                 ),
             )
         )

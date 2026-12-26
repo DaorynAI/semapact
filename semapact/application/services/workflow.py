@@ -17,7 +17,6 @@ from semapact.workflow import (
     PinnedWorkflow,
     RenderFormat,
     TrustedWorkflowLoader,
-    lint_workflow,
     lint_workflow_file,
     list_installed_profiles,
     render_workflow,
@@ -83,17 +82,13 @@ class WorkflowService:
         )
 
     def lint_profile(self, profile_name: str) -> WorkflowLintOutcome:
-        """Load and lint one allowlisted installed profile."""
-        pinned = self.load_profile(profile_name)
-        report = lint_workflow(
-            pinned.definition,
-            allowed_check_ids=self._allowed_check_ids,
-        )
+        """Load and lint one allowlisted installed profile in a single pass."""
+        pinned, definition, report, source_ref = self._loader.lint_installed_profile(profile_name)
         return WorkflowLintOutcome(
             report=report,
             pinned=pinned,
-            definition=pinned.definition,
-            source_label=pinned.source_ref,
+            definition=definition,
+            source_label=source_ref,
         )
 
     def lint_git_ref(

@@ -118,7 +118,7 @@ def _format_step_details(step: WorkflowStep) -> str:
         if step.allowed_actions:
             parts.append(f"allowed_actions=[{', '.join(step.allowed_actions)}]")
         if step.required_operation:
-            parts.append(f"required_operation={step.required_operation}")
+            parts.append(f"required_operation={step.required_operation.value}")
         return "; ".join(parts)
     if isinstance(step, WaitStep):
         events = ", ".join(step.expected_event_types)
@@ -136,23 +136,33 @@ def _sanitize_mermaid_label(raw: str) -> str:
     return cleaned
 
 
+def _mermaid_node_id(target: str) -> str:
+    if target in TERMINAL_STATES:
+        return f"terminal_{target}"
+    return f"step_{target}"
+
+
 def _render_mermaid(definition: WorkflowDefinition) -> str:
     lines = ["flowchart TD"]
     referenced_terminals: set[str] = set()
 
     for step in definition.steps:
+        node_id = _mermaid_node_id(step.step_id)
         label = _sanitize_mermaid_label(f"{step.step_id} ({step.kind})")
-        lines.append(f'    {step.step_id}["{label}"]')
+        lines.append(f'    {node_id}["{label}"]')
         for _, target in step.routes():
             if target in TERMINAL_STATES:
                 referenced_terminals.add(target)
 
     for terminal in sorted(referenced_terminals):
-        lines.append(f'    {terminal}["{terminal}"]')
+        term_node_id = _mermaid_node_id(terminal)
+        lines.append(f'    {term_node_id}["{terminal}"]')
 
     for step in definition.steps:
+        src_id = _mermaid_node_id(step.step_id)
         for edge_label, target in step.routes():
             safe_edge = _sanitize_mermaid_label(edge_label)
-            lines.append(f"    {step.step_id} -->|{safe_edge}| {target}")
+            dst_id = _mermaid_node_id(target)
+            lines.append(f"    {src_id} -->|{safe_edge}| {dst_id}")
 
     return "\n".join(lines)

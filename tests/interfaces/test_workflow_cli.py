@@ -200,6 +200,21 @@ def test_workflow_cli_rejects_ambiguous_or_missing_source_args(
     )
     assert code4 == int(CliExitCode.VALIDATION_FAILED)
 
+    # --repo-root with --profile or --file must fail closed
+    code5, _, _ = _run_cli(
+        ["workflow", "lint", "--profile", "contract-delivery-v1", "--repo-root", "/tmp"],
+        monkeypatch,
+        capsys,
+    )
+    assert code5 == int(CliExitCode.VALIDATION_FAILED)
+
+    code6, _, _ = _run_cli(
+        ["workflow", "render", "--file", "workflows/x.yaml", "--repo-root", "/tmp"],
+        monkeypatch,
+        capsys,
+    )
+    assert code6 == int(CliExitCode.VALIDATION_FAILED)
+
 
 def test_workflow_cli_lint_git_ref_structured_json_and_invalid_file_render(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]

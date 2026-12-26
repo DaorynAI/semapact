@@ -3,7 +3,7 @@
 Security invariant: mutable agent worktree edits MUST have zero effect on any
 ``PinnedWorkflow``. Trusted loading is restricted strictly to:
 1. Allowlisted built-in installed profiles loaded via ``importlib.resources``.
-2. Exact protected Git revisions read exclusively via ``git show <sha>:<path>``.
+2. Exact protected Git revisions verified and read strictly via ``git cat-file blob <sha>:<path>``.
 """
 
 from __future__ import annotations
@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import importlib.metadata
 import importlib.resources
+import os
 import re
 import shutil
 import subprocess
@@ -34,9 +35,24 @@ from semapact.workflow.models import (
 )
 
 DEFAULT_PROTECTED_REFS: Final[tuple[str, ...]] = (
-    "origin/main",
     "refs/remotes/origin/main",
     "refs/heads/main",
+)
+_SHORT_PROTECTED_REF_ALIASES: Final[dict[str, str]] = {
+    "origin/main": "refs/remotes/origin/main",
+}
+DEFAULT_GIT_TIMEOUT_SECONDS: Final[float] = 15.0
+MAX_WORKFLOW_BYTES: Final[int] = 1024 * 1024  # 1 MiB cap for workflow blobs/files
+
+_SANITIZED_GIT_ENV_VARS: Final[frozenset[str]] = frozenset(
+    {
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_COMMON_DIR",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    }
 )
 
 INSTALLED_PROFILES: Final[dict[str, str]] = {
@@ -118,6 +134,16 @@ def _validate_protected_ref_syntax(ref: str) -> str:
     return cleaned
 
 
+def _canonicalize_protected_allowlist_ref(ref: str) -> str:
+    cleaned = _validate_protected_ref_syntax(ref)
+    canonical = _SHORT_PROTECTED_REF_ALIASES.get(cleaned, cleaned)
+    if not canonical.startswith("refs/"):
+        raise ValidationError(
+            f"Protected Git ref allowlist entry must be fully qualified ('refs/...'): {ref!r}"
+        )
+    return canonical
+
+
 def _git_executable() -> str:
     git_bin = shutil.which("git")
     if not git_bin:
@@ -125,13 +151,35 @@ def _git_executable() -> str:
     return git_bin
 
 
-def _run_git_bytes(repo_root: Path, args: Sequence[str]) -> subprocess.CompletedProcess[bytes]:
+def _sanitized_git_env() -> dict[str, str]:
+    env = {k: v for k, v in os.environ.items() if k not in _SANITIZED_GIT_ENV_VARS}
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    return env
+
+
+def _run_git_bytes(
+    repo_root: Path,
+    args: Sequence[str],
+    *,
+    timeout: float = DEFAULT_GIT_TIMEOUT_SECONDS,
+) -> subprocess.CompletedProcess[bytes]:
     git_bin = _git_executable()
-    return subprocess.run(  # noqa: S603
-        [git_bin, "-C", str(repo_root), *args],
-        capture_output=True,
-        check=False,
-    )
+    try:
+        return subprocess.run(  # noqa: S603
+            [git_bin, "-C", str(repo_root), *args],
+            capture_output=True,
+            check=False,
+            env=_sanitized_git_env(),
+            timeout=timeout,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise ValidationError(
+            f"Git command timed out after {timeout:.0f}s while reading protected workflow"
+        ) from exc
+    except OSError as exc:
+        raise ValidationError(
+            f"Git command execution failed: {redact_text(str(exc), max_chars=200)}"
+        ) from exc
 
 
 def parse_workflow_bytes(
@@ -210,6 +258,21 @@ def lint_workflow_file(
     """Offline PR linting helper for a local YAML file (never returns a PinnedWorkflow)."""
     file_path = Path(path)
     try:
+        file_size = file_path.stat().st_size
+        if file_size > MAX_WORKFLOW_BYTES:
+            return None, WorkflowLintReport(
+                valid=False,
+                issues=(
+                    WorkflowLintIssue(
+                        code="WORKFLOW_FILE_TOO_LARGE",
+                        path=str(file_path),
+                        message=(
+                            f"Workflow file size ({file_size} bytes) exceeds "
+                            f"size limit ({MAX_WORKFLOW_BYTES} bytes)."
+                        ),
+                    ),
+                ),
+            )
         raw_bytes = file_path.read_bytes()
     except OSError as exc:
         return None, WorkflowLintReport(
@@ -238,23 +301,26 @@ class TrustedWorkflowLoader:
         allowed_check_ids: AbstractSet[str] | None = None,
         protected_ref_allowlist: Sequence[str] = DEFAULT_PROTECTED_REFS,
     ) -> None:
-        cleaned_refs = tuple(
-            _validate_protected_ref_syntax(ref) for ref in protected_ref_allowlist
-        )
-        if not cleaned_refs:
+        canonical_refs: list[str] = []
+        seen: set[str] = set()
+        for ref in protected_ref_allowlist:
+            canonical = _canonicalize_protected_allowlist_ref(ref)
+            if canonical not in seen:
+                seen.add(canonical)
+                canonical_refs.append(canonical)
+        if not canonical_refs:
             raise ValidationError("protected_ref_allowlist must not be empty")
         self._allowed_check_ids = (
             frozenset(allowed_check_ids) if allowed_check_ids is not None else None
         )
-        self._protected_ref_allowlist = cleaned_refs
+        self._protected_ref_allowlist = tuple(canonical_refs)
 
     @property
     def protected_ref_allowlist(self) -> tuple[str, ...]:
-        """Return configured allowlisted protected Git refs."""
+        """Return configured canonicalized allowlisted protected Git refs."""
         return self._protected_ref_allowlist
 
-    def load_installed_profile(self, profile_name: str) -> PinnedWorkflow:
-        """Load and validate an allowlisted bundled profile via importlib.resources."""
+    def _read_installed_profile_bytes(self, profile_name: str) -> tuple[str, bytes, str]:
         cleaned = _validate_profile_name(profile_name)
         filename = INSTALLED_PROFILES[cleaned]
         resource = importlib.resources.files("semapact.workflow.profiles").joinpath(filename)
@@ -264,17 +330,46 @@ class TrustedWorkflowLoader:
             raise ValidationError(
                 f"Failed to read bundled workflow profile '{cleaned}': {exc}"
             ) from exc
-
-        definition = self._parse_and_require_valid(raw_bytes, source_desc=f"profile:{cleaned}")
+        if len(raw_bytes) > MAX_WORKFLOW_BYTES:
+            raise ValidationError(
+                f"Bundled workflow profile '{cleaned}' exceeds size limit ({MAX_WORKFLOW_BYTES} bytes)"
+            )
         tool_version = _resolve_semapact_version()
+        source_ref = f"profile:{cleaned}@{tool_version}"
+        return cleaned, raw_bytes, source_ref
+
+    def load_installed_profile(self, profile_name: str) -> PinnedWorkflow:
+        """Load and validate an allowlisted bundled profile via importlib.resources."""
+        cleaned, raw_bytes, source_ref = self._read_installed_profile_bytes(profile_name)
+        definition = self._parse_and_require_valid(raw_bytes, source_desc=f"profile:{cleaned}")
         return PinnedWorkflow(
             definition=definition,
             source_kind="installed_profile",
-            source_ref=f"profile:{cleaned}@{tool_version}",
+            source_ref=source_ref,
             resolved_commit_sha=None,
             content_sha256=_sha256_bytes(raw_bytes),
             canonical_digest=definition.canonical_digest(),
         )
+
+    def lint_installed_profile(
+        self, profile_name: str
+    ) -> tuple[PinnedWorkflow | None, WorkflowDefinition | None, WorkflowLintReport, str]:
+        """Read allowlisted bundled profile once and return structured lint outcome."""
+        _, raw_bytes, source_ref = self._read_installed_profile_bytes(profile_name)
+        definition, report = parse_workflow_bytes(
+            raw_bytes, allowed_check_ids=self._allowed_check_ids
+        )
+        if definition is None or not report.valid:
+            return None, definition, report, source_ref
+        pinned = PinnedWorkflow(
+            definition=definition,
+            source_kind="installed_profile",
+            source_ref=source_ref,
+            resolved_commit_sha=None,
+            content_sha256=_sha256_bytes(raw_bytes),
+            canonical_digest=definition.canonical_digest(),
+        )
+        return pinned, definition, report, source_ref
 
     def load_from_protected_git_ref(
         self,
@@ -282,7 +377,7 @@ class TrustedWorkflowLoader:
         protected_ref: str,
         workflow_path: str,
     ) -> PinnedWorkflow:
-        """Resolve an allowlisted protected Git ref and read bytes strictly via git show."""
+        """Resolve an allowlisted protected Git ref and read bytes strictly via git cat-file blob."""
         resolved_sha, rel_path, raw_bytes = self._read_protected_git_bytes(
             repo_root, protected_ref, workflow_path
         )
@@ -303,7 +398,7 @@ class TrustedWorkflowLoader:
         protected_ref: str,
         workflow_path: str,
     ) -> tuple[PinnedWorkflow | None, WorkflowDefinition | None, WorkflowLintReport, str]:
-        """Resolve protected Git ref, read via git show, and return structured lint outcome."""
+        """Resolve protected Git ref, read blob via git cat-file, and return structured lint outcome."""
         resolved_sha, rel_path, raw_bytes = self._read_protected_git_bytes(
             repo_root, protected_ref, workflow_path
         )
@@ -336,18 +431,53 @@ class TrustedWorkflowLoader:
         rel_path = _validate_workflow_relpath(workflow_path)
         cleaned_ref = _validate_protected_ref_syntax(protected_ref)
         resolved_sha = self._resolve_and_verify_protected_commit(repo, cleaned_ref)
+        obj_spec = f"{resolved_sha}:{rel_path}"
 
-        show_proc = _run_git_bytes(repo, ["show", f"{resolved_sha}:{rel_path}"])
-        if show_proc.returncode != 0:
-            err = redact_text(show_proc.stderr.decode("utf-8", errors="replace"), max_chars=240)
+        type_proc = _run_git_bytes(repo, ["cat-file", "-t", obj_spec])
+        if type_proc.returncode != 0:
+            err = redact_text(type_proc.stderr.decode("utf-8", errors="replace"), max_chars=240)
             raise ValidationError(
-                f"Unable to read workflow '{rel_path}' from protected commit {resolved_sha}: {err}"
+                f"Unable to inspect workflow '{rel_path}' in protected commit {resolved_sha}: {err}"
             )
-        return resolved_sha, rel_path, show_proc.stdout
+        obj_type = type_proc.stdout.decode("utf-8", errors="replace").strip()
+        if obj_type != "blob":
+            raise ValidationError(
+                f"Protected Git object '{obj_spec}' must be a Git blob, got {obj_type!r}"
+            )
+
+        size_proc = _run_git_bytes(repo, ["cat-file", "-s", obj_spec])
+        if size_proc.returncode != 0:
+            err = redact_text(size_proc.stderr.decode("utf-8", errors="replace"), max_chars=240)
+            raise ValidationError(
+                f"Unable to determine blob size for '{obj_spec}': {err}"
+            )
+        try:
+            blob_size = int(size_proc.stdout.decode("utf-8", errors="replace").strip())
+        except ValueError as exc:
+            raise ValidationError(f"Git returned invalid blob size for '{obj_spec}'") from exc
+        if blob_size > MAX_WORKFLOW_BYTES:
+            raise ValidationError(
+                f"Protected workflow blob '{obj_spec}' ({blob_size} bytes) exceeds "
+                f"size limit ({MAX_WORKFLOW_BYTES} bytes)"
+            )
+
+        blob_proc = _run_git_bytes(repo, ["cat-file", "blob", obj_spec])
+        if blob_proc.returncode != 0:
+            err = redact_text(blob_proc.stderr.decode("utf-8", errors="replace"), max_chars=240)
+            raise ValidationError(
+                f"Unable to read workflow blob '{rel_path}' from protected commit {resolved_sha}: {err}"
+            )
+        raw_bytes = blob_proc.stdout
+        if len(raw_bytes) > MAX_WORKFLOW_BYTES:
+            raise ValidationError(
+                f"Protected workflow blob '{obj_spec}' exceeds size limit ({MAX_WORKFLOW_BYTES} bytes)"
+            )
+        return resolved_sha, rel_path, raw_bytes
 
     def _resolve_and_verify_protected_commit(self, repo: Path, ref: str) -> str:
-        if ref in self._protected_ref_allowlist:
-            return self._rev_parse_commit(repo, ref)
+        canonical_ref = _SHORT_PROTECTED_REF_ALIASES.get(ref, ref)
+        if canonical_ref in self._protected_ref_allowlist:
+            return self._rev_parse_commit(repo, canonical_ref)
 
         lowered = ref.lower()
         if GIT_COMMIT_SHA_RE.match(lowered):

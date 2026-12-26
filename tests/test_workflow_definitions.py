@@ -514,3 +514,202 @@ def test_protected_git_commit_with_invalid_workflow_fails_closed(tmp_path: Path)
     assert source_ref.startswith("git:")
     assert any(i.code == "UNKNOWN_CHECK_ID" for i in report.issues)
 
+
+# ---------------------------------------------------------------------------
+# 5. Review Hardening Regression Tests (Must-Fix #1–#3, Should-Fix #4–#5)
+# ---------------------------------------------------------------------------
+
+
+def test_linter_blocks_failure_or_blocking_routes_targeting_completed() -> None:
+    # 1. TaskStep on_fail -> COMPLETED must fail closed
+    d_fail = _valid_workflow_dict()
+    d_fail["steps"][0]["on_fail"] = "COMPLETED"
+    rep_fail = lint_workflow(WorkflowDefinition.model_validate(d_fail))
+    assert not rep_fail.valid
+    assert any(i.code == "INVALID_FAILURE_ROUTE" and "on_fail" in i.path for i in rep_fail.issues)
+
+    # 2. GateStep on_block -> COMPLETED and WaitStep on_timeout/on_cancel -> COMPLETED must fail closed
+    d_block = _valid_workflow_dict()
+    d_block["steps"][1]["on_block"] = "COMPLETED"
+    d_block["steps"][2]["on_timeout"] = "COMPLETED"
+    d_block["steps"][2]["on_cancel"] = "COMPLETED"
+    rep_block = lint_workflow(WorkflowDefinition.model_validate(d_block))
+    assert not rep_block.valid
+    codes_and_paths = {(i.code, i.path) for i in rep_block.issues}
+    assert ("INVALID_FAILURE_ROUTE", "steps[verify_gate].on_block") in codes_and_paths
+    assert ("INVALID_FAILURE_ROUTE", "steps[await_review].on_timeout") in codes_and_paths
+    assert ("INVALID_FAILURE_ROUTE", "steps[await_review].on_cancel") in codes_and_paths
+
+    # 3. Indirect reachability to COMPLETED ONLY via on_block must fail NO_PATH_TO_COMPLETED
+    d_indirect = _valid_workflow_dict()
+    d_indirect["steps"] = [
+        {
+            "step_id": "start",
+            "kind": "task",
+            "description": "Always blocks on pass, routes to finish only on block",
+            "allowed_actions": ["edit_contract"],
+            "exit_checks": ["odcs.lint"],
+            "max_attempts": 1,
+            "on_pass": "BLOCKED",
+            "on_fail": "BLOCKED",
+            "on_block": "finish",
+        },
+        {
+            "step_id": "finish",
+            "kind": "gate",
+            "description": "Only reachable via on_block",
+            "checks": ["odcs.lint"],
+            "on_pass": "COMPLETED",
+            "on_fail": "BLOCKED",
+            "on_block": "BLOCKED",
+        },
+    ]
+    d_indirect["entry_step"] = "start"
+    rep_indirect = lint_workflow(WorkflowDefinition.model_validate(d_indirect))
+    assert not rep_indirect.valid
+    assert any(i.code == "NO_PATH_TO_COMPLETED" for i in rep_indirect.issues)
+
+
+def test_gate_required_operation_typed_and_contract_delivery_v1_isolates_publish() -> None:
+    from semapact.governance import GovernanceOperation
+
+    # Invalid required_operation string must be rejected by Pydantic schema
+    bad = _valid_workflow_dict()
+    bad["steps"][1]["required_operation"] = "banana"
+    with pytest.raises(PydanticValidationError):
+        WorkflowDefinition.model_validate(bad)
+
+    # Built-in contract-delivery-v1 must NOT mix formal PUBLISH into stage_test
+    service = WorkflowService()
+    pinned = service.load_profile("contract-delivery-v1")
+    step_map = pinned.definition.step_map()
+    stage_test = step_map["stage_test"]
+    assert isinstance(stage_test, GateStep)
+    assert stage_test.required_operation == GovernanceOperation.DEPLOY
+    assert "governance.approval" not in stage_test.checks
+    assert set(stage_test.checks) == {"runtime.reconcile", "dq.datacontract"}
+
+
+def test_protected_git_loader_blocks_short_ref_shadowing_env_hijack_and_non_blob(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, main_sha = _init_git_repo_with_workflow(tmp_path)
+    loader = TrustedWorkflowLoader(allowed_check_ids=frozenset(BUILTIN_CHECK_IDS))
+
+    # 1. Forged local tag named "origin/main" pointing to a poisoned commit must NOT shadow refs/remotes/origin/main
+    _git(repo, "checkout", "-b", "attacker")
+    poisoned = _valid_workflow_dict()
+    poisoned["workflow_id"] = "shadowed-evil"
+    (repo / "workflows/delivery.yaml").write_text(
+        yaml.safe_dump(poisoned, sort_keys=False), encoding="utf-8"
+    )
+    _git(repo, "add", "workflows/delivery.yaml")
+    _git(repo, "commit", "-m", "Poisoned commit for tag shadowing")
+    evil_sha = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "tag", "origin/main", evil_sha)
+
+    # Loading via "origin/main" must still resolve refs/remotes/origin/main (main_sha), NOT the forged tag!
+    pinned = loader.load_from_protected_git_ref(repo, "origin/main", "workflows/delivery.yaml")
+    assert pinned.resolved_commit_sha == main_sha
+    assert pinned.definition.workflow_id == "sample-delivery-v1"
+
+    # And evil_sha (only reachable via forged tag, not refs/remotes/origin/main) must be rejected!
+    with pytest.raises(ValidationError):
+        loader.load_from_protected_git_ref(repo, evil_sha, "workflows/delivery.yaml")
+
+    # 2. Polluted GIT_DIR pointing to an attacker repo must be ignored by _run_git_bytes
+    evil_repo = tmp_path / "evil_repo"
+    evil_repo.mkdir()
+    _git(evil_repo, "init", "-b", "main")
+    _git(evil_repo, "config", "user.name", "Evil")
+    _git(evil_repo, "config", "user.email", "evil@example.com")
+    (evil_repo / "workflows").mkdir()
+    (evil_repo / "workflows/delivery.yaml").write_text(
+        yaml.safe_dump(poisoned, sort_keys=False), encoding="utf-8"
+    )
+    _git(evil_repo, "add", "workflows/delivery.yaml")
+    _git(evil_repo, "commit", "-m", "Evil repo commit")
+    monkeypatch.setenv("GIT_DIR", str(evil_repo / ".git"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(evil_repo))
+
+    pinned_isolated = loader.load_from_protected_git_ref(repo, "refs/heads/main", "workflows/delivery.yaml")
+    assert pinned_isolated.resolved_commit_sha == main_sha
+    assert pinned_isolated.definition.workflow_id == "sample-delivery-v1"
+    monkeypatch.delenv("GIT_DIR", raising=False)
+    monkeypatch.delenv("GIT_WORK_TREE", raising=False)
+
+    # 3. Directory named like *.yaml (Git tree object, not blob) must fail closed with blob check
+    _git(repo, "checkout", "main")
+    tree_dir = repo / "workflows/dir_not_blob.yaml"
+    tree_dir.mkdir(parents=True)
+    (tree_dir / "nested.txt").write_text("hi", encoding="utf-8")
+    _git(repo, "add", "workflows/dir_not_blob.yaml/nested.txt")
+    _git(repo, "commit", "-m", "Add directory named .yaml")
+    with pytest.raises(ValidationError, match="blob"):
+        loader.load_from_protected_git_ref(repo, "refs/heads/main", "workflows/dir_not_blob.yaml")
+
+    # 4. Oversized blob (> 1 MiB) must fail closed before loading into YAML parser
+    huge_file = repo / "workflows/huge.yaml"
+    huge_file.write_bytes(b"# " + (b"a" * (1024 * 1024 + 64)) + b"\n")
+    _git(repo, "add", "workflows/huge.yaml")
+    _git(repo, "commit", "-m", "Add oversized workflow blob")
+    with pytest.raises(ValidationError, match="size limit"):
+        loader.load_from_protected_git_ref(repo, "refs/heads/main", "workflows/huge.yaml")
+
+    # 5. Offline lint_workflow_file also enforces 1 MiB size cap
+    defn_huge, rep_huge = lint_workflow_file(huge_file)
+    assert defn_huge is None
+    assert rep_huge.valid is False
+    assert any(i.code == "WORKFLOW_FILE_TOO_LARGE" for i in rep_huge.issues)
+
+    # 6. Git subprocess timeout must fail closed as ValidationError
+    def _raise_timeout(*args: Any, **kwargs: Any) -> Any:
+        raise subprocess.TimeoutExpired(cmd=["git"], timeout=15)
+
+    monkeypatch.setattr(subprocess, "run", _raise_timeout)
+    with pytest.raises(ValidationError, match="timed out"):
+        loader.load_from_protected_git_ref(repo, "refs/heads/main", "workflows/delivery.yaml")
+
+
+def test_lint_profile_returns_structured_outcome_with_narrow_check_allowlist() -> None:
+    narrow_service = WorkflowService(allowed_check_ids=frozenset({"odcs.lint"}))
+    outcome = narrow_service.lint_profile("contract-delivery-v1")
+    assert outcome.report.valid is False
+    assert outcome.pinned is None
+    assert outcome.definition is not None
+    assert any(i.code == "UNKNOWN_CHECK_ID" for i in outcome.report.issues)
+
+
+def test_linter_checks_step_budgets_and_mermaid_avoids_reserved_end_keyword() -> None:
+    # Task max_attempts > budgets.max_total_attempts and Wait timeout > max_wall_time_seconds
+    d = _valid_workflow_dict()
+    d["budgets"]["max_total_attempts"] = 2
+    d["steps"][0]["max_attempts"] = 5
+    d["budgets"]["max_wall_time_seconds"] = 300
+    d["steps"][2]["timeout_seconds"] = 900
+    rep = lint_workflow(WorkflowDefinition.model_validate(d))
+    assert not rep.valid
+    budget_issues = [i for i in rep.issues if i.code == "STEP_BUDGET_EXCEEDS_WORKFLOW_BUDGET"]
+    assert len(budget_issues) == 2
+
+    # Mermaid rendering with step_id == "end" must prefix node IDs to avoid Mermaid reserved keyword
+    d_end = _valid_workflow_dict()
+    d_end["entry_step"] = "end"
+    d_end["steps"] = [
+        {
+            "step_id": "end",
+            "kind": "task",
+            "description": "Step named end",
+            "allowed_actions": ["edit_contract"],
+            "exit_checks": ["odcs.lint"],
+            "max_attempts": 1,
+            "on_pass": "COMPLETED",
+            "on_fail": "BLOCKED",
+        }
+    ]
+    wf_end = WorkflowDefinition.model_validate(d_end)
+    mermaid = render_workflow(wf_end, output_format="mermaid")
+    assert '    step_end["end (task)"]' in mermaid
+    assert "\n    end[" not in mermaid
+    assert "step_end -->|on_pass| terminal_COMPLETED" in mermaid
+

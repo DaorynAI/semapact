@@ -51,14 +51,13 @@ steps:
 
   - step_id: stage_test
     kind: gate
-    description: Independently verify staged Test runtime convergence, delegated DQ, and PUBLISH approval binding.
+    description: Independently verify staged Test runtime convergence and delegated DQ (separate from formal Prod release PUBLISH).
     checks:
       - runtime.reconcile
       - dq.datacontract
-      - governance.approval
     allowed_actions:
       - stage_test_candidate
-    required_operation: PUBLISH
+    required_operation: DEPLOY
     on_pass: COMPLETED
     on_fail: implement_change
     on_block: BLOCKED

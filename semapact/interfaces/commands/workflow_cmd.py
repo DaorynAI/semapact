@@ -27,6 +27,7 @@ def _resolve_source_mode(args: argparse.Namespace) -> str:
     git_ref = getattr(args, "git_ref", None)
     file_path = getattr(args, "file", None)
     rel_path = getattr(args, "path", None)
+    repo_root = getattr(args, "repo_root", None)
 
     provided = [
         name
@@ -42,8 +43,11 @@ def _resolve_source_mode(args: argparse.Namespace) -> str:
     if mode == "--git-ref":
         if not rel_path:
             raise ValidationError("--git-ref requires --path <relpath>.")
-    elif rel_path:
-        raise ValidationError("--path can only be used together with --git-ref.")
+    else:
+        if rel_path:
+            raise ValidationError("--path can only be used together with --git-ref.")
+        if repo_root is not None:
+            raise ValidationError("--repo-root can only be used together with --git-ref.")
     return mode
 
 
