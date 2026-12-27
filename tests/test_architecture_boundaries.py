@@ -29,6 +29,7 @@ DOMAIN_PACKAGES = frozenset(
         "schema",
         "verification",
         "versioning",
+        "workflow",
     }
 )
 
@@ -152,7 +153,10 @@ def test_core_imports_stay_lazy_for_optional_dependencies() -> None:
         "import semapact.verification.control_totals\n"
         "import semapact.verification.source_recon\n"
         "import semapact.application.services.builtin_checks\n"
+        "import semapact.application.services.workflow\n"
         "import semapact.interfaces.commands.check_cmd\n"
+        "import semapact.interfaces.commands.workflow_cmd\n"
+        "import semapact.workflow\n"
         "loaded = sorted({m.split('.')[0] for m in sys.modules})\n"
         "print(json.dumps(loaded))\n"
     )
@@ -373,4 +377,53 @@ def test_single_authority_for_verification_regex_constants() -> None:
     )
 
 
+def test_workflow_domain_guardrails() -> None:
+    """Verify semapact/workflow reuses canonical regexes, avoids wall-clock calls, and never reads worktree files in protected Git loader methods."""
+    workflow_dir = SEMAPACT_ROOT / "workflow"
+    violations: list[str] = []
 
+    for py_file in sorted(workflow_dir.rglob("*.py")):
+        rel = py_file.relative_to(REPO_ROOT).as_posix()
+        tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+        for node in ast.walk(tree):
+            # Disallow duplicating verification regex definitions in workflow/
+            if isinstance(node, ast.Assign):
+                for target in node.targets:
+                    if isinstance(target, ast.Name) and target.id in {
+                        "_CHECK_ID_RE",
+                        "CHECK_ID_RE",
+                        "_SHA256_RE",
+                        "SHA256_RE",
+                    }:
+                        violations.append(f"{rel}:{node.lineno} redefines {target.id}")
+            # Disallow wall-clock nondeterminism inside pure workflow domain
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+                if node.func.attr in {"now", "today", "utcnow"}:
+                    violations.append(f"{rel}:{node.lineno} calls wall-clock .{node.func.attr}()")
+
+    # Protected Git methods on TrustedWorkflowLoader must NEVER call read_bytes/read_text/open
+    loader_path = workflow_dir / "loader.py"
+    loader_tree = ast.parse(loader_path.read_text(encoding="utf-8"), filename=str(loader_path))
+    for node in loader_tree.body:
+        if isinstance(node, ast.ClassDef) and node.name == "TrustedWorkflowLoader":
+            for item in node.body:
+                if isinstance(item, ast.FunctionDef) and item.name in {
+                    "load_from_protected_git_ref",
+                    "lint_protected_git_ref",
+                    "_read_protected_git_bytes",
+                }:
+                    for call in ast.walk(item):
+                        if not isinstance(call, ast.Call):
+                            continue
+                        if isinstance(call.func, ast.Name) and call.func.id == "open":
+                            violations.append(f"loader.py:{call.lineno} calls open() in {item.name}")
+                        elif isinstance(call.func, ast.Attribute) and call.func.attr in {
+                            "read_bytes",
+                            "read_text",
+                            "open",
+                        }:
+                            violations.append(
+                                f"loader.py:{call.lineno} calls .{call.func.attr}() in {item.name}"
+                            )
+
+    assert not violations, "Workflow domain guardrails violated:\n" + "\n".join(violations)
