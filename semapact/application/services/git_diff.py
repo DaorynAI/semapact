@@ -7,6 +7,7 @@ index, or refs.
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 from dataclasses import dataclass
@@ -17,6 +18,17 @@ from semapact.exceptions import ValidationError
 
 GitChangeStatus = Literal["A", "M", "D", "T"]
 _SUPPORTED_STATUSES: frozenset[str] = frozenset({"A", "M", "D", "T"})
+_DEFAULT_GIT_TIMEOUT_SECONDS: float = 30.0
+_SANITIZED_GIT_ENV_VARS: frozenset[str] = frozenset(
+    {
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_COMMON_DIR",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    }
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -195,13 +207,26 @@ def _run_git_text(cwd: Path, args: list[str]) -> str:
         ) from exc
 
 
+def _sanitized_git_env() -> dict[str, str]:
+    env = {k: v for k, v in os.environ.items() if k not in _SANITIZED_GIT_ENV_VARS}
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    return env
+
+
 def _run_git_raw(cwd: Path, args: list[str]) -> subprocess.CompletedProcess[bytes]:
     git_executable = shutil.which("git")
     if not git_executable:
         raise ValidationError("Git executable not found on PATH")
-    return subprocess.run(  # noqa: S603
-        [git_executable, *args],
-        cwd=str(cwd),
-        capture_output=True,
-        check=False,
-    )
+    try:
+        return subprocess.run(  # noqa: S603
+            [git_executable, *args],
+            cwd=str(cwd),
+            capture_output=True,
+            check=False,
+            env=_sanitized_git_env(),
+            timeout=_DEFAULT_GIT_TIMEOUT_SECONDS,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise ValidationError(
+            f"Git command timed out after {_DEFAULT_GIT_TIMEOUT_SECONDS:.0f}s (`git {' '.join(args)}`)"
+        ) from exc

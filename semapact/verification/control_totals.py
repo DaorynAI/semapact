@@ -376,7 +376,14 @@ class ControlTotalExpectation(VerificationModel):
             raise ValueError(
                 "expected_value and reference_source are mutually exclusive baseline modes"
             )
+        self._validate_comparison_tolerances()
+        self._validate_allowed_metric_fields()
+        self._validate_required_metric_fields()
+        if self.reference_source is not None:
+            self._validate_reference_source(self.reference_source)
+        return self
 
+    def _validate_comparison_tolerances(self) -> None:
         if self.comparison is ComparisonMode.ABS_TOL:
             if self.abs_tol is None:
                 raise ValueError("comparison=ABS_TOL requires non-negative abs_tol")
@@ -387,13 +394,12 @@ class ControlTotalExpectation(VerificationModel):
                 raise ValueError("comparison=REL_TOL requires non-negative rel_tol")
             if self.abs_tol is not None:
                 raise ValueError("comparison=REL_TOL does not accept abs_tol")
-        else:
-            if self.abs_tol is not None or self.rel_tol is not None:
-                raise ValueError(
-                    f"comparison={self.comparison.value} does not accept abs_tol or rel_tol"
-                )
+        elif self.abs_tol is not None or self.rel_tol is not None:
+            raise ValueError(
+                f"comparison={self.comparison.value} does not accept abs_tol or rel_tol"
+            )
 
-        mt = self.metric_type
+    def _validate_allowed_metric_fields(self) -> None:
         allowed_fields: dict[ControlTotalMetricType, frozenset[str]] = {
             ControlTotalMetricType.ROW_COUNT: frozenset(),
             ControlTotalMetricType.NON_NULL_COUNT: frozenset({"column"}),
@@ -419,13 +425,15 @@ class ControlTotalExpectation(VerificationModel):
         disallowed = sorted(
             name
             for name, val in metric_field_values.items()
-            if val and name not in allowed_fields[mt]
+            if val and name not in allowed_fields[self.metric_type]
         )
         if disallowed:
             raise ValueError(
-                f"{mt.value} does not accept extraneous field(s): {', '.join(disallowed)}"
+                f"{self.metric_type.value} does not accept extraneous field(s): {', '.join(disallowed)}"
             )
 
+    def _validate_required_metric_fields(self) -> None:
+        mt = self.metric_type
         if mt in {
             ControlTotalMetricType.NON_NULL_COUNT,
             ControlTotalMetricType.SUM_AGGREGATE,
@@ -439,58 +447,59 @@ class ControlTotalExpectation(VerificationModel):
             if not self.terms:
                 raise ValueError("CONSERVATION_SUM requires non-empty 'terms'")
         elif mt is ControlTotalMetricType.ORPHAN_KEY_COUNT:
-            if self.reference_source is not None:
-                raise ValueError(
-                    "ORPHAN_KEY_COUNT does not support reference_source; use expected_value (e.g. 0.0)"
-                )
-            if not self.key_columns:
-                raise ValueError("ORPHAN_KEY_COUNT requires non-empty 'key_columns'")
-            if not self.reference_asset:
-                raise ValueError("ORPHAN_KEY_COUNT requires 'reference_asset'")
-            if self.reference_key_columns and len(self.reference_key_columns) != len(
-                self.key_columns
-            ):
-                raise ValueError(
-                    "ORPHAN_KEY_COUNT requires reference_key_columns to match key_columns arity"
-                )
+            self._validate_orphan_key_fields()
         elif mt is ControlTotalMetricType.RATIO_AGGREGATE:
             if not self.numerator_column or not self.denominator_column:
                 raise ValueError(
                     "RATIO_AGGREGATE requires both 'numerator_column' and 'denominator_column'"
                 )
 
+    def _validate_orphan_key_fields(self) -> None:
         if self.reference_source is not None:
-            ref = self.reference_source
-            ref_mt = ref.metric_type or mt
-            if ref_mt is ControlTotalMetricType.ORPHAN_KEY_COUNT:
-                raise ValueError(
-                    "reference_source cannot evaluate ORPHAN_KEY_COUNT as a baseline query"
-                )
-            if ref_mt in {
-                ControlTotalMetricType.NON_NULL_COUNT,
-                ControlTotalMetricType.SUM_AGGREGATE,
-            } and not (ref.column or self.column):
-                raise ValueError(f"reference_source with {ref_mt.value} requires 'column'")
-            if ref_mt is ControlTotalMetricType.DISTINCT_KEY_COUNT and not (
-                ref.key_columns or self.key_columns
-            ):
-                raise ValueError(
-                    "reference_source with DISTINCT_KEY_COUNT requires 'key_columns'"
-                )
-            if ref_mt is ControlTotalMetricType.CONSERVATION_SUM and not (
-                ref.terms or self.terms
-            ):
-                raise ValueError(
-                    "reference_source with CONSERVATION_SUM requires 'terms'"
-                )
-            if ref_mt is ControlTotalMetricType.RATIO_AGGREGATE and not (
-                (ref.numerator_column or self.numerator_column)
-                and (ref.denominator_column or self.denominator_column)
-            ):
-                raise ValueError(
-                    "reference_source with RATIO_AGGREGATE requires 'numerator_column' and 'denominator_column'"
-                )
-        return self
+            raise ValueError(
+                "ORPHAN_KEY_COUNT does not support reference_source; use expected_value (e.g. 0.0)"
+            )
+        if not self.key_columns:
+            raise ValueError("ORPHAN_KEY_COUNT requires non-empty 'key_columns'")
+        if not self.reference_asset:
+            raise ValueError("ORPHAN_KEY_COUNT requires 'reference_asset'")
+        if self.reference_key_columns and len(self.reference_key_columns) != len(
+            self.key_columns
+        ):
+            raise ValueError(
+                "ORPHAN_KEY_COUNT requires reference_key_columns to match key_columns arity"
+            )
+
+    def _validate_reference_source(self, ref: ReferenceSourceSpec) -> None:
+        ref_mt = ref.metric_type or self.metric_type
+        if ref_mt is ControlTotalMetricType.ORPHAN_KEY_COUNT:
+            raise ValueError(
+                "reference_source cannot evaluate ORPHAN_KEY_COUNT as a baseline query"
+            )
+        if ref_mt in {
+            ControlTotalMetricType.NON_NULL_COUNT,
+            ControlTotalMetricType.SUM_AGGREGATE,
+        } and not (ref.column or self.column):
+            raise ValueError(f"reference_source with {ref_mt.value} requires 'column'")
+        if ref_mt is ControlTotalMetricType.DISTINCT_KEY_COUNT and not (
+            ref.key_columns or self.key_columns
+        ):
+            raise ValueError(
+                "reference_source with DISTINCT_KEY_COUNT requires 'key_columns'"
+            )
+        if ref_mt is ControlTotalMetricType.CONSERVATION_SUM and not (
+            ref.terms or self.terms
+        ):
+            raise ValueError(
+                "reference_source with CONSERVATION_SUM requires 'terms'"
+            )
+        if ref_mt is ControlTotalMetricType.RATIO_AGGREGATE and not (
+            (ref.numerator_column or self.numerator_column)
+            and (ref.denominator_column or self.denominator_column)
+        ):
+            raise ValueError(
+                "reference_source with RATIO_AGGREGATE requires 'numerator_column' and 'denominator_column'"
+            )
 
     def effective_reference_key_columns(self) -> tuple[str, ...]:
         """Return reference key columns for ORPHAN_KEY_COUNT (defaulting to key_columns)."""
@@ -709,6 +718,188 @@ def _combine_predicates(
     return f" WHERE ({parts[0]}) AND ({parts[1]})"
 
 
+class _ResolvedMetricQuery:
+    __slots__ = (
+        "asset",
+        "metric_type",
+        "column",
+        "key_columns",
+        "terms",
+        "numerator_column",
+        "denominator_column",
+        "where_clause",
+    )
+
+    def __init__(
+        self,
+        *,
+        asset: str,
+        metric_type: ControlTotalMetricType,
+        column: str | None,
+        key_columns: tuple[str, ...],
+        terms: tuple[ConservationTerm, ...],
+        numerator_column: str | None,
+        denominator_column: str | None,
+        where_clause: str,
+    ) -> None:
+        self.asset = asset
+        self.metric_type = metric_type
+        self.column = column
+        self.key_columns = key_columns
+        self.terms = terms
+        self.numerator_column = numerator_column
+        self.denominator_column = denominator_column
+        self.where_clause = where_clause
+
+
+def _resolve_metric_query(
+    contract: ControlTotalsContract,
+    expectation: ControlTotalExpectation,
+    *,
+    for_reference: bool,
+) -> _ResolvedMetricQuery:
+    if for_reference:
+        ref = expectation.reference_source
+        if ref is None:
+            raise ValidationError(
+                f"Expectation '{expectation.expectation_id}' has no reference_source"
+            )
+        return _ResolvedMetricQuery(
+            asset=ref.asset,
+            metric_type=ref.metric_type or expectation.metric_type,
+            column=ref.column or expectation.column,
+            key_columns=ref.key_columns or expectation.key_columns,
+            terms=ref.terms or expectation.terms,
+            numerator_column=ref.numerator_column or expectation.numerator_column,
+            denominator_column=ref.denominator_column or expectation.denominator_column,
+            where_clause=_combine_predicates(None, ref.slice_predicate),
+        )
+    return _ResolvedMetricQuery(
+        asset=expectation.target_asset or contract.target_asset,
+        metric_type=expectation.metric_type,
+        column=expectation.column,
+        key_columns=expectation.key_columns,
+        terms=expectation.terms,
+        numerator_column=expectation.numerator_column,
+        denominator_column=expectation.denominator_column,
+        where_clause=_combine_predicates(
+            contract.slice_predicate, expectation.slice_predicate
+        ),
+    )
+
+
+def _render_conservation_sum_sql(
+    quoted_asset: str,
+    where_clause: str,
+    terms: tuple[ConservationTerm, ...],
+    quote_char: Literal['"', "`"],
+) -> str:
+    if not terms:
+        raise ValidationError("CONSERVATION_SUM requires terms")
+    expr_parts = [
+        f"({repr(float(term.coefficient))} * COALESCE(CAST({_quote_column(term.column, quote_char)} AS DOUBLE), 0.0))"
+        for term in terms
+    ]
+    count_parts = [
+        f"COUNT({_quote_column(term.column, quote_char)})"
+        for term in terms
+    ]
+    sum_expr = " + ".join(expr_parts)
+    non_null_guard = " + ".join(count_parts)
+    return (
+        "SELECT CASE "  # noqa: S608
+        f"WHEN ({non_null_guard}) = 0 THEN NULL "
+        f"ELSE CAST(SUM({sum_expr}) AS DOUBLE) "
+        f"END FROM {quoted_asset}{where_clause}"
+    )
+
+
+def _render_orphan_key_count_sql(
+    quoted_asset: str,
+    where_clause: str,
+    expectation: ControlTotalExpectation,
+    key_columns: tuple[str, ...],
+    quote_char: Literal['"', "`"],
+    *,
+    for_reference: bool,
+) -> str:
+    if for_reference:
+        raise ValidationError(
+            "ORPHAN_KEY_COUNT cannot be evaluated as a reference_source baseline query"
+        )
+    if not expectation.reference_asset or not key_columns:
+        raise ValidationError("ORPHAN_KEY_COUNT requires key_columns and reference_asset")
+    ref_key_cols = expectation.effective_reference_key_columns()
+    quoted_ref = _quote_qualified_asset(expectation.reference_asset, quote_char)
+    target_select = ", ".join(_quote_column(c, quote_char) for c in key_columns)
+    ref_select = ", ".join(_quote_column(c, quote_char) for c in ref_key_cols)
+    join_cond = " AND ".join(
+        f"_t.{_quote_column(tk, quote_char)} = _r.{_quote_column(rk, quote_char)}"
+        for tk, rk in zip(key_columns, ref_key_cols, strict=True)
+    )
+    first_rk = _quote_column(ref_key_cols[0], quote_char)
+    return (
+        "SELECT CAST(COUNT(*) AS DOUBLE) "  # noqa: S608
+        f"FROM (SELECT {target_select} FROM {quoted_asset}{where_clause}) AS _t "
+        f"LEFT JOIN (SELECT DISTINCT {ref_select} FROM {quoted_ref}) AS _r "
+        f"ON {join_cond} "
+        f"WHERE _r.{first_rk} IS NULL"
+    )
+
+
+def _render_ratio_aggregate_sql(
+    quoted_asset: str,
+    where_clause: str,
+    numerator_column: str | None,
+    denominator_column: str | None,
+    quote_char: Literal['"', "`"],
+) -> str:
+    if not numerator_column or not denominator_column:
+        raise ValidationError(
+            "RATIO_AGGREGATE requires numerator_column and denominator_column"
+        )
+    q_num = _quote_column(numerator_column, quote_char)
+    q_den = _quote_column(denominator_column, quote_char)
+    return (
+        "SELECT CASE "  # noqa: S608
+        f"WHEN SUM(CAST({q_den} AS DOUBLE)) = 0 OR SUM(CAST({q_den} AS DOUBLE)) IS NULL THEN NULL "
+        f"ELSE CAST(SUM(CAST({q_num} AS DOUBLE)) / SUM(CAST({q_den} AS DOUBLE)) AS DOUBLE) "
+        f"END FROM {quoted_asset}{where_clause}"
+    )
+
+
+def _render_simple_metric_sql(
+    spec: _ResolvedMetricQuery,
+    quoted_asset: str,
+    quote_char: Literal['"', "`"],
+) -> str:
+    mt = spec.metric_type
+    if mt is ControlTotalMetricType.ROW_COUNT:
+        return f"SELECT CAST(COUNT(*) AS DOUBLE) FROM {quoted_asset}{spec.where_clause}"  # noqa: S608
+    if mt is ControlTotalMetricType.NON_NULL_COUNT:
+        if not spec.column:
+            raise ValidationError("NON_NULL_COUNT requires a column")
+        q_col = _quote_column(spec.column, quote_char)
+        return f"SELECT CAST(COUNT({q_col}) AS DOUBLE) FROM {quoted_asset}{spec.where_clause}"  # noqa: S608
+    if mt is ControlTotalMetricType.DISTINCT_KEY_COUNT:
+        if not spec.key_columns:
+            raise ValidationError("DISTINCT_KEY_COUNT requires key_columns")
+        q_cols = ", ".join(_quote_column(c, quote_char) for c in spec.key_columns)
+        return (
+            "SELECT CAST(COUNT(*) AS DOUBLE) "  # noqa: S608
+            f"FROM (SELECT DISTINCT {q_cols} FROM {quoted_asset}{spec.where_clause}) AS _distinct_keys"
+        )
+    if mt is ControlTotalMetricType.SUM_AGGREGATE:
+        if not spec.column:
+            raise ValidationError("SUM_AGGREGATE requires a column")
+        q_col = _quote_column(spec.column, quote_char)
+        return (
+            f"SELECT CAST(SUM(CAST({q_col} AS DOUBLE)) AS DOUBLE) "  # noqa: S608
+            f"FROM {quoted_asset}{spec.where_clause}"
+        )
+    raise ValidationError(f"Unsupported control-total metric type: {mt!r}")
+
+
 def build_control_total_select_sql(
     contract: ControlTotalsContract,
     expectation: ControlTotalExpectation,
@@ -720,113 +911,29 @@ def build_control_total_select_sql(
 
     Single authority shared by DuckDB (``"``) and Databricks (`` ` ``) adapters.
     """
-    if for_reference:
-        ref = expectation.reference_source
-        if ref is None:
-            raise ValidationError(
-                f"Expectation '{expectation.expectation_id}' has no reference_source"
-            )
-        asset = ref.asset
-        metric_type = ref.metric_type or expectation.metric_type
-        column = ref.column or expectation.column
-        key_columns = ref.key_columns or expectation.key_columns
-        terms = ref.terms or expectation.terms
-        numerator_column = ref.numerator_column or expectation.numerator_column
-        denominator_column = ref.denominator_column or expectation.denominator_column
-        where_clause = _combine_predicates(None, ref.slice_predicate)
+    spec = _resolve_metric_query(contract, expectation, for_reference=for_reference)
+    quoted_asset = _quote_qualified_asset(spec.asset, quote_char)
+
+    if spec.metric_type is ControlTotalMetricType.CONSERVATION_SUM:
+        sql = _render_conservation_sum_sql(quoted_asset, spec.where_clause, spec.terms, quote_char)
+    elif spec.metric_type is ControlTotalMetricType.ORPHAN_KEY_COUNT:
+        sql = _render_orphan_key_count_sql(
+            quoted_asset,
+            spec.where_clause,
+            expectation,
+            spec.key_columns,
+            quote_char,
+            for_reference=for_reference,
+        )
+    elif spec.metric_type is ControlTotalMetricType.RATIO_AGGREGATE:
+        sql = _render_ratio_aggregate_sql(
+            quoted_asset,
+            spec.where_clause,
+            spec.numerator_column,
+            spec.denominator_column,
+            quote_char,
+        )
     else:
-        asset = expectation.target_asset or contract.target_asset
-        metric_type = expectation.metric_type
-        column = expectation.column
-        key_columns = expectation.key_columns
-        terms = expectation.terms
-        numerator_column = expectation.numerator_column
-        denominator_column = expectation.denominator_column
-        where_clause = _combine_predicates(
-            contract.slice_predicate, expectation.slice_predicate
-        )
-
-    quoted_asset = _quote_qualified_asset(asset, quote_char)
-
-    if metric_type is ControlTotalMetricType.ROW_COUNT:
-        sql = f"SELECT CAST(COUNT(*) AS DOUBLE) FROM {quoted_asset}{where_clause}"  # noqa: S608
-    elif metric_type is ControlTotalMetricType.NON_NULL_COUNT:
-        if not column:
-            raise ValidationError("NON_NULL_COUNT requires a column")
-        q_col = _quote_column(column, quote_char)
-        sql = f"SELECT CAST(COUNT({q_col}) AS DOUBLE) FROM {quoted_asset}{where_clause}"  # noqa: S608
-    elif metric_type is ControlTotalMetricType.DISTINCT_KEY_COUNT:
-        if not key_columns:
-            raise ValidationError("DISTINCT_KEY_COUNT requires key_columns")
-        q_cols = ", ".join(_quote_column(c, quote_char) for c in key_columns)
-        sql = (
-            "SELECT CAST(COUNT(*) AS DOUBLE) "  # noqa: S608
-            f"FROM (SELECT DISTINCT {q_cols} FROM {quoted_asset}{where_clause}) AS _distinct_keys"
-        )
-    elif metric_type is ControlTotalMetricType.SUM_AGGREGATE:
-        if not column:
-            raise ValidationError("SUM_AGGREGATE requires a column")
-        q_col = _quote_column(column, quote_char)
-        sql = (
-            f"SELECT CAST(SUM(CAST({q_col} AS DOUBLE)) AS DOUBLE) "  # noqa: S608
-            f"FROM {quoted_asset}{where_clause}"
-        )
-    elif metric_type is ControlTotalMetricType.CONSERVATION_SUM:
-        if not terms:
-            raise ValidationError("CONSERVATION_SUM requires terms")
-        expr_parts = [
-            f"({repr(float(term.coefficient))} * COALESCE(CAST({_quote_column(term.column, quote_char)} AS DOUBLE), 0.0))"
-            for term in terms
-        ]
-        count_parts = [
-            f"COUNT({_quote_column(term.column, quote_char)})"
-            for term in terms
-        ]
-        sum_expr = " + ".join(expr_parts)
-        non_null_guard = " + ".join(count_parts)
-        sql = (
-            "SELECT CASE "  # noqa: S608
-            f"WHEN ({non_null_guard}) = 0 THEN NULL "
-            f"ELSE CAST(SUM({sum_expr}) AS DOUBLE) "
-            f"END FROM {quoted_asset}{where_clause}"
-        )
-    elif metric_type is ControlTotalMetricType.ORPHAN_KEY_COUNT:
-        if for_reference:
-            raise ValidationError(
-                "ORPHAN_KEY_COUNT cannot be evaluated as a reference_source baseline query"
-            )
-        if not expectation.reference_asset or not key_columns:
-            raise ValidationError("ORPHAN_KEY_COUNT requires key_columns and reference_asset")
-        ref_key_cols = expectation.effective_reference_key_columns()
-        quoted_ref = _quote_qualified_asset(expectation.reference_asset, quote_char)
-        target_select = ", ".join(_quote_column(c, quote_char) for c in key_columns)
-        ref_select = ", ".join(_quote_column(c, quote_char) for c in ref_key_cols)
-        join_cond = " AND ".join(
-            f"_t.{_quote_column(tk, quote_char)} = _r.{_quote_column(rk, quote_char)}"
-            for tk, rk in zip(key_columns, ref_key_cols, strict=True)
-        )
-        first_rk = _quote_column(ref_key_cols[0], quote_char)
-        sql = (
-            "SELECT CAST(COUNT(*) AS DOUBLE) "  # noqa: S608
-            f"FROM (SELECT {target_select} FROM {quoted_asset}{where_clause}) AS _t "
-            f"LEFT JOIN (SELECT DISTINCT {ref_select} FROM {quoted_ref}) AS _r "
-            f"ON {join_cond} "
-            f"WHERE _r.{first_rk} IS NULL"
-        )
-    elif metric_type is ControlTotalMetricType.RATIO_AGGREGATE:
-        if not numerator_column or not denominator_column:
-            raise ValidationError(
-                "RATIO_AGGREGATE requires numerator_column and denominator_column"
-            )
-        q_num = _quote_column(numerator_column, quote_char)
-        q_den = _quote_column(denominator_column, quote_char)
-        sql = (
-            "SELECT CASE "  # noqa: S608
-            f"WHEN SUM(CAST({q_den} AS DOUBLE)) = 0 OR SUM(CAST({q_den} AS DOUBLE)) IS NULL THEN NULL "
-            f"ELSE CAST(SUM(CAST({q_num} AS DOUBLE)) / SUM(CAST({q_den} AS DOUBLE)) AS DOUBLE) "
-            f"END FROM {quoted_asset}{where_clause}"
-        )
-    else:  # pragma: no cover - closed enum
-        raise ValidationError(f"Unsupported control-total metric type: {metric_type!r}")
+        sql = _render_simple_metric_sql(spec, quoted_asset, quote_char)
 
     return assert_readonly_select_sql(sql)
