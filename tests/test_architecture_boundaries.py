@@ -377,53 +377,490 @@ def test_single_authority_for_verification_regex_constants() -> None:
     )
 
 
-def test_workflow_domain_guardrails() -> None:
-    """Verify semapact/workflow reuses canonical regexes, avoids wall-clock calls, and never reads worktree files in protected Git loader methods."""
-    workflow_dir = SEMAPACT_ROOT / "workflow"
+def _scan_workflow_domain_files(workflow_dir: pathlib.Path) -> list[str]:
     violations: list[str] = []
-
+    forbidden_regex_names = {"_CHECK_ID_RE", "CHECK_ID_RE", "_SHA256_RE", "SHA256_RE"}
     for py_file in sorted(workflow_dir.rglob("*.py")):
         rel = py_file.relative_to(REPO_ROOT).as_posix()
         tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
         for node in ast.walk(tree):
-            # Disallow duplicating verification regex definitions in workflow/
             if isinstance(node, ast.Assign):
                 for target in node.targets:
-                    if isinstance(target, ast.Name) and target.id in {
-                        "_CHECK_ID_RE",
-                        "CHECK_ID_RE",
-                        "_SHA256_RE",
-                        "SHA256_RE",
-                    }:
+                    if isinstance(target, ast.Name) and target.id in forbidden_regex_names:
                         violations.append(f"{rel}:{node.lineno} redefines {target.id}")
-            # Disallow wall-clock nondeterminism inside pure workflow domain
-            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
-                if node.func.attr in {"now", "today", "utcnow"}:
-                    violations.append(f"{rel}:{node.lineno} calls wall-clock .{node.func.attr}()")
+            elif (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr in {"now", "today", "utcnow"}
+            ):
+                violations.append(f"{rel}:{node.lineno} calls wall-clock .{node.func.attr}()")
+    return violations
 
-    # Protected Git methods on TrustedWorkflowLoader must NEVER call read_bytes/read_text/open
-    loader_path = workflow_dir / "loader.py"
+
+def _scan_protected_git_loader_methods(loader_path: pathlib.Path) -> list[str]:
+    violations: list[str] = []
+    protected_methods = {
+        "load_from_protected_git_ref",
+        "lint_protected_git_ref",
+        "_read_protected_git_bytes",
+    }
     loader_tree = ast.parse(loader_path.read_text(encoding="utf-8"), filename=str(loader_path))
     for node in loader_tree.body:
-        if isinstance(node, ast.ClassDef) and node.name == "TrustedWorkflowLoader":
-            for item in node.body:
-                if isinstance(item, ast.FunctionDef) and item.name in {
-                    "load_from_protected_git_ref",
-                    "lint_protected_git_ref",
-                    "_read_protected_git_bytes",
+        if not (isinstance(node, ast.ClassDef) and node.name == "TrustedWorkflowLoader"):
+            continue
+        for item in node.body:
+            if not (isinstance(item, ast.FunctionDef) and item.name in protected_methods):
+                continue
+            for call in ast.walk(item):
+                if not isinstance(call, ast.Call):
+                    continue
+                if isinstance(call.func, ast.Name) and call.func.id == "open":
+                    violations.append(f"loader.py:{call.lineno} calls open() in {item.name}")
+                elif isinstance(call.func, ast.Attribute) and call.func.attr in {
+                    "read_bytes",
+                    "read_text",
+                    "open",
                 }:
-                    for call in ast.walk(item):
-                        if not isinstance(call, ast.Call):
-                            continue
-                        if isinstance(call.func, ast.Name) and call.func.id == "open":
-                            violations.append(f"loader.py:{call.lineno} calls open() in {item.name}")
-                        elif isinstance(call.func, ast.Attribute) and call.func.attr in {
-                            "read_bytes",
-                            "read_text",
-                            "open",
-                        }:
-                            violations.append(
-                                f"loader.py:{call.lineno} calls .{call.func.attr}() in {item.name}"
-                            )
+                    violations.append(
+                        f"loader.py:{call.lineno} calls .{call.func.attr}() in {item.name}"
+                    )
+    return violations
 
+
+def test_workflow_domain_guardrails() -> None:
+    """Verify semapact/workflow reuses canonical regexes, avoids wall-clock calls, and never reads worktree files in protected Git loader methods."""
+    workflow_dir = SEMAPACT_ROOT / "workflow"
+    violations = _scan_workflow_domain_files(workflow_dir) + _scan_protected_git_loader_methods(
+        workflow_dir / "loader.py"
+    )
     assert not violations, "Workflow domain guardrails violated:\n" + "\n".join(violations)
+
+
+SECURITY_DOMAIN_PACKAGES = (
+    "approval",
+    "contractops",
+    "governance",
+    "verification",
+    "workflow",
+    "run",
+)
+
+# TODO: Harden legacy PR creator subprocess calls with explicit timeout and sanitized git env.
+_LEGACY_SUBPROCESS_ALLOWLIST = frozenset({"semapact/devops/pr_creator.py"})
+
+_SUBPROCESS_CALL_NAMES = frozenset({"run", "check_output", "check_call", "call"})
+
+_SECRET_REDACTION_TOKENS = (
+    "bearer",
+    "dapi",
+    "ghp_",
+    "github_pat_",
+    "password=",
+    "api_key=",
+)
+
+_GOVERNED_ENUM_FIELDS = frozenset(
+    {
+        "required_operation",
+        "outcome",
+        "failure_class",
+        "terminal_state",
+        "governance_decision",
+    }
+)
+
+
+def _is_broad_exception_handler(handler: ast.ExceptHandler) -> bool:
+    if handler.type is None:
+        return True
+    if isinstance(handler.type, ast.Name):
+        return handler.type.id in {"Exception", "BaseException"}
+    if isinstance(handler.type, ast.Tuple):
+        return any(
+            isinstance(elt, ast.Name) and elt.id in {"Exception", "BaseException"}
+            for elt in handler.type.elts
+        )
+    return False
+
+
+def _is_fail_open_literal(expr: ast.expr | None) -> bool:
+    if expr is None:
+        return True
+    if isinstance(expr, ast.Constant):
+        val = expr.value
+        if val is None or isinstance(val, bool) or val == "":
+            return True
+        return isinstance(val, (int, float)) and val == 0
+    if isinstance(expr, (ast.List, ast.Tuple)):
+        return len(expr.elts) == 0
+    if isinstance(expr, ast.Dict):
+        return len(expr.keys) == 0
+    return False
+
+
+def _has_justified_fail_open_noqa(line: str) -> bool:
+    marker = "# noqa: fail-open-justified"
+    idx = line.find(marker)
+    if idx == -1:
+        return False
+    reason = line[idx + len(marker) :].strip(" :-—\t")
+    return bool(reason)
+
+
+def _scan_fail_open_exception_handlers(source: str, rel: str) -> list[str]:
+    lines = source.splitlines()
+    tree = ast.parse(source, filename=rel)
+    violations: list[str] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.ExceptHandler) or not _is_broad_exception_handler(node):
+            continue
+        header_line = lines[node.lineno - 1] if 0 < node.lineno <= len(lines) else ""
+        if _has_justified_fail_open_noqa(header_line):
+            continue
+        for stmt in node.body:
+            if isinstance(stmt, ast.Return) and _is_fail_open_literal(stmt.value):
+                violations.append(
+                    f"{rel}:{node.lineno}: broad except directly returns fail-open literal `{ast.unparse(stmt)}`"
+                )
+    return violations
+
+
+def test_no_fail_open_exception_swallowing_in_security_domains() -> None:
+    """Security-sensitive domains must not swallow Exception into fail-open literal returns."""
+    violations: list[str] = []
+    for pkg in SECURITY_DOMAIN_PACKAGES:
+        pkg_dir = SEMAPACT_ROOT / pkg
+        if not pkg_dir.exists():
+            continue
+        for py_file in sorted(pkg_dir.rglob("*.py")):
+            rel = py_file.relative_to(REPO_ROOT).as_posix()
+            violations.extend(
+                _scan_fail_open_exception_handlers(py_file.read_text(encoding="utf-8"), rel)
+            )
+    assert not violations, "Fail-open exception swallowing in security domains:\n" + "\n".join(
+        violations
+    )
+
+
+def _collect_subprocess_aliases(tree: ast.Module) -> set[str]:
+    aliases: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module == "subprocess":
+            for alias in node.names:
+                if alias.name in _SUBPROCESS_CALL_NAMES:
+                    aliases.add(alias.asname or alias.name)
+    return aliases
+
+
+def _is_subprocess_call(node: ast.Call, imported_aliases: set[str]) -> bool:
+    if isinstance(node.func, ast.Attribute):
+        return (
+            isinstance(node.func.value, ast.Name)
+            and node.func.value.id == "subprocess"
+            and node.func.attr in _SUBPROCESS_CALL_NAMES
+        )
+    return isinstance(node.func, ast.Name) and node.func.id in imported_aliases
+
+
+def _call_invokes_git(call: ast.Call) -> bool:
+    cmd_arg = call.args[0] if call.args else None
+    if cmd_arg is None:
+        for kw in call.keywords:
+            if kw.arg == "args":
+                cmd_arg = kw.value
+                break
+    if cmd_arg is None:
+        return False
+    for node in ast.walk(cmd_arg):
+        if isinstance(node, ast.Constant) and node.value == "git":
+            return True
+        if isinstance(node, ast.Name) and "git" in node.id.lower():
+            return True
+    return False
+
+
+def _is_none_constant(node: ast.expr | None) -> bool:
+    return isinstance(node, ast.Constant) and node.value is None
+
+
+def _scan_subprocess_calls(source: str, rel: str) -> list[str]:
+    tree = ast.parse(source, filename=rel)
+    imported_aliases = _collect_subprocess_aliases(tree)
+    violations: list[str] = []
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Call) and _is_subprocess_call(node, imported_aliases)):
+            continue
+        kwargs = {kw.arg: kw.value for kw in node.keywords if kw.arg is not None}
+        if "timeout" not in kwargs or _is_none_constant(kwargs["timeout"]):
+            violations.append(f"{rel}:{node.lineno}: subprocess call missing explicit timeout=")
+        if _call_invokes_git(node) and ("env" not in kwargs or _is_none_constant(kwargs["env"])):
+            violations.append(
+                f"{rel}:{node.lineno}: git subprocess call missing explicit sanitized env="
+            )
+    return violations
+
+
+def test_subprocess_calls_require_timeout_and_sanitized_git_env() -> None:
+    """Every subprocess call must set explicit timeout=, and every git call must pass explicit env=."""
+    violations: list[str] = []
+    for py_file in sorted(SEMAPACT_ROOT.rglob("*.py")):
+        rel = py_file.relative_to(REPO_ROOT).as_posix()
+        if rel in _LEGACY_SUBPROCESS_ALLOWLIST:
+            continue
+        violations.extend(_scan_subprocess_calls(py_file.read_text(encoding="utf-8"), rel))
+    assert not violations, "Subprocess hardening violations:\n" + "\n".join(violations)
+
+
+def _extract_re_compile_pattern(node: ast.Call, compile_aliases: set[str]) -> str | None:
+    is_re_compile = (
+        isinstance(node.func, ast.Attribute)
+        and isinstance(node.func.value, ast.Name)
+        and node.func.value.id == "re"
+        and node.func.attr == "compile"
+    ) or (isinstance(node.func, ast.Name) and node.func.id in compile_aliases)
+    if not is_re_compile:
+        return None
+    pattern_expr = node.args[0] if node.args else None
+    if pattern_expr is None:
+        for kw in node.keywords:
+            if kw.arg == "pattern":
+                pattern_expr = kw.value
+                break
+    if isinstance(pattern_expr, ast.Constant) and isinstance(pattern_expr.value, str):
+        return pattern_expr.value
+    return None
+
+
+def _scan_ad_hoc_secret_redaction_regexes(source: str, rel: str) -> list[str]:
+    tree = ast.parse(source, filename=rel)
+    compile_aliases = {
+        alias.asname or alias.name
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ImportFrom) and node.module == "re"
+        for alias in node.names
+        if alias.name == "compile"
+    }
+    violations: list[str] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        pattern = _extract_re_compile_pattern(node, compile_aliases)
+        if pattern is None:
+            continue
+        lowered = pattern.lower()
+        matched = [tok for tok in _SECRET_REDACTION_TOKENS if tok in lowered]
+        if matched:
+            violations.append(
+                f"{rel}:{node.lineno}: ad-hoc secret regex matching {matched} "
+                "(delegate to semapact.verification.redaction)"
+            )
+    return violations
+
+
+def test_no_ad_hoc_secret_redaction_regex_outside_redaction_module() -> None:
+    """Secret-token regexes must live solely in semapact/verification/redaction.py."""
+    violations: list[str] = []
+    for py_file in sorted(SEMAPACT_ROOT.rglob("*.py")):
+        rel = py_file.relative_to(REPO_ROOT).as_posix()
+        if rel == "semapact/verification/redaction.py":
+            continue
+        violations.extend(
+            _scan_ad_hoc_secret_redaction_regexes(py_file.read_text(encoding="utf-8"), rel)
+        )
+    assert not violations, "Ad-hoc secret redaction regexes found:\n" + "\n".join(violations)
+
+
+def _subscript_union_members(ann: ast.Subscript) -> set[str] | None:
+    base_name = (
+        ann.value.id
+        if isinstance(ann.value, ast.Name)
+        else ann.value.attr
+        if isinstance(ann.value, ast.Attribute)
+        else ""
+    )
+    if base_name == "Optional":
+        inner = _annotation_union_members(ann.slice)
+        return (inner | {"None"}) if inner is not None else None
+    if base_name == "Annotated" and isinstance(ann.slice, ast.Tuple) and ann.slice.elts:
+        return _annotation_union_members(ann.slice.elts[0])
+    if base_name == "Union" and isinstance(ann.slice, ast.Tuple):
+        members: set[str] = set()
+        for elt in ann.slice.elts:
+            part = _annotation_union_members(elt)
+            if part is None:
+                return None
+            members |= part
+        return members
+    return None
+
+
+def _annotation_union_members(ann: ast.expr) -> set[str] | None:
+    if isinstance(ann, ast.Constant) and isinstance(ann.value, str):
+        try:
+            ann = ast.parse(ann.value, mode="eval").body
+        except SyntaxError:
+            return None
+    if isinstance(ann, ast.Name):
+        return {ann.id}
+    if isinstance(ann, ast.Constant) and ann.value is None:
+        return {"None"}
+    if isinstance(ann, ast.BinOp) and isinstance(ann.op, ast.BitOr):
+        left = _annotation_union_members(ann.left)
+        right = _annotation_union_members(ann.right)
+        return (left | right) if left is not None and right is not None else None
+    if isinstance(ann, ast.Subscript):
+        return _subscript_union_members(ann)
+    return None
+
+
+def _is_bare_str_annotation(ann: ast.expr) -> bool:
+    members = _annotation_union_members(ann)
+    return members is not None and "str" in members and members <= {"str", "None"}
+
+
+def _collect_class_bases(trees: list[tuple[str, ast.Module]]) -> dict[str, set[str]]:
+    bases_map: dict[str, set[str]] = {}
+    for _, tree in trees:
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.ClassDef):
+                continue
+            names = bases_map.setdefault(node.name, set())
+            for base in node.bases:
+                if isinstance(base, ast.Name):
+                    names.add(base.id)
+                elif isinstance(base, ast.Attribute):
+                    names.add(base.attr)
+    return bases_map
+
+
+def _is_basemodel_subclass(
+    class_name: str,
+    bases_map: dict[str, set[str]],
+    seen: set[str] | None = None,
+) -> bool:
+    visited = seen or set()
+    if class_name in visited:
+        return False
+    visited.add(class_name)
+    bases = bases_map.get(class_name, set())
+    if "BaseModel" in bases:
+        return True
+    return any(_is_basemodel_subclass(base, bases_map, visited) for base in bases)
+
+
+def _scan_governed_model_fields(
+    trees: list[tuple[str, ast.Module]],
+    target_rels: set[str],
+) -> list[str]:
+    bases_map = _collect_class_bases(trees)
+    violations: list[str] = []
+    for rel, tree in trees:
+        if rel not in target_rels:
+            continue
+        for node in ast.walk(tree):
+            if not (isinstance(node, ast.ClassDef) and _is_basemodel_subclass(node.name, bases_map)):
+                continue
+            for item in node.body:
+                if (
+                    isinstance(item, ast.AnnAssign)
+                    and isinstance(item.target, ast.Name)
+                    and item.target.id in _GOVERNED_ENUM_FIELDS
+                    and _is_bare_str_annotation(item.annotation)
+                ):
+                    violations.append(
+                        f"{rel}:{item.lineno}: {node.name}.{item.target.id} uses bare "
+                        f"`{ast.unparse(item.annotation)}` (must use a closed Enum or Literal)"
+                    )
+    return violations
+
+
+def test_governed_domain_fields_use_closed_enums_or_literals() -> None:
+    """Governed Pydantic model fields in domain packages must use closed Enums or Literals, not bare str."""
+    all_trees: list[tuple[str, ast.Module]] = []
+    target_rels: set[str] = set()
+    target_pkgs = DOMAIN_PACKAGES | {"run"}
+    for py_file in sorted(SEMAPACT_ROOT.rglob("*.py")):
+        rel = py_file.relative_to(REPO_ROOT).as_posix()
+        tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=rel)
+        all_trees.append((rel, tree))
+        parts = py_file.relative_to(SEMAPACT_ROOT).parts
+        if len(parts) > 1 and parts[0] in target_pkgs:
+            target_rels.add(rel)
+    violations = _scan_governed_model_fields(all_trees, target_rels)
+    assert not violations, "Bare str annotations on governed domain fields:\n" + "\n".join(
+        violations
+    )
+
+
+def test_ast_guardrail_scanners_catch_violations_and_allow_safe_patterns() -> None:
+    """Verify the 4 anti-regression AST scanners fail closed on violations and accept valid code."""
+    bad_fail_open = (
+        "def f():\n"
+        "    try:\n"
+        "        return 1\n"
+        "    except Exception:\n"
+        "        return None\n"
+        "def g():\n"
+        "    try:\n"
+        "        return 1\n"
+        "    except Exception:  # noqa: fail-open-justified\n"
+        "        return []\n"
+    )
+    assert len(_scan_fail_open_exception_handlers(bad_fail_open, "x.py")) == 2
+
+    ok_fail_open = (
+        "def f():\n"
+        "    try:\n"
+        "        return 2\n"
+        "    except Exception:  # noqa: fail-open-justified: non-security fallback\n"
+        "        return None\n"
+        "def g():\n"
+        "    try:\n"
+        "        return 2\n"
+        "    except Exception:\n"
+        "        return 1\n"
+    )
+    assert _scan_fail_open_exception_handlers(ok_fail_open, "x.py") == []
+
+    bad_subprocess = (
+        "import subprocess\n"
+        "subprocess.run(['git', 'status'])\n"
+        "subprocess.check_output(['ls'], timeout=None)\n"
+    )
+    sub_hits = _scan_subprocess_calls(bad_subprocess, "x.py")
+    assert len(sub_hits) == 3  # git missing timeout + env, ls timeout=None
+
+    ok_subprocess = (
+        "import subprocess\n"
+        "subprocess.run([git_bin, 'status'], env=clean_env, timeout=10)\n"
+        "subprocess.run(['echo', 'hi'], timeout=5)\n"
+    )
+    assert _scan_subprocess_calls(ok_subprocess, "x.py") == []
+
+    bad_regex = "import re\nR = re.compile(r'Bearer\\s+\\S+')\n"
+    assert len(_scan_ad_hoc_secret_redaction_regexes(bad_regex, "x.py")) == 1
+    ok_regex = "import re\nR = re.compile(r'^[a-z0-9_-]+$')\n"
+    assert _scan_ad_hoc_secret_redaction_regexes(ok_regex, "x.py") == []
+
+    bad_model = (
+        "from typing import Annotated, Optional\n"
+        "class MyBase(BaseModel): pass\n"
+        "class Bad(MyBase):\n"
+        "    outcome: str\n"
+        "    required_operation: str | None = None\n"
+        "    terminal_state: Optional[str] = None\n"
+        "    failure_class: Annotated[str, Field()] = 'none'\n"
+    )
+    bad_tree = ast.parse(bad_model, filename="m.py")
+    assert len(_scan_governed_model_fields([("m.py", bad_tree)], {"m.py"})) == 4
+
+    ok_model = (
+        "class MyBase(BaseModel): pass\n"
+        "class Good(MyBase):\n"
+        "    outcome: CheckOutcome\n"
+        "    required_operation: GovernanceOperation | None = None\n"
+        "    terminal_state: Literal['COMPLETED', 'FAILED'] = 'COMPLETED'\n"
+    )
+    ok_tree = ast.parse(ok_model, filename="m.py")
+    assert _scan_governed_model_fields([("m.py", ok_tree)], {"m.py"}) == []
+

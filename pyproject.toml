@@ -128,11 +128,30 @@ markers = [
 ]
 
 [tool.ruff.lint]
-select = ["E9", "F", "B", "S", "I", "E722"]
+select = ["E9", "F", "B", "S", "I", "E722", "S110", "S112", "C901", "PLR0912", "PLR0915"]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 15
+
+[tool.ruff.lint.pylint]
+max-branches = 15
+max-statements = 60
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**/*.py" = ["S101", "S105", "S106", "S108", "S603", "S607", "S608"]
 "semapact/devops/pr_creator.py" = ["S603", "S607"]
+# Legacy complexity waiver; do not expand
+"semapact/application/models/deployment_workflow.py" = ["C901", "PLR0912"]
+"semapact/core/validator.py" = ["C901", "PLR0912"]
+"semapact/exporters/builder.py" = ["C901", "PLR0912", "PLR0915"]
+"semapact/exporters/graph_exporter.py" = ["C901", "PLR0912", "PLR0915"]
+"semapact/exporters/sql_exporter.py" = ["C901", "PLR0912"]
+"semapact/interfaces/cli.py" = ["C901", "PLR0912", "PLR0915"]
+"semapact/interfaces/commands/export_cmd.py" = ["C901", "PLR0912", "PLR0915"]
+"semapact/interfaces/commands/init_cmd.py" = ["C901", "PLR0912", "PLR0915"]
+"semapact/lifecycle/changes.py" = ["C901"]
+"semapact/lifecycle/policy.py" = ["C901", "PLR0912", "PLR0915"]
+"semapact/tools/enricher.py" = ["C901", "PLR0912", "PLR0915"]
 
 [tool.mypy]
 python_version = "3.12"
